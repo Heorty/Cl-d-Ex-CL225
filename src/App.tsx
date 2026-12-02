@@ -1,203 +1,482 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { UserAuth, SurveyConfig, SwipeVote, GlobalStats, SuperlikeDetails } from './types';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import {
+  AppStep,
+  BuildDraft,
+  UserAuth,
+  SurveyConfig,
+  CatalogData,
+  SaveStatus,
+  SwipeVote,
+  SuperlikeDetails,
+  SuperlikeNote,
+  SavedBuild,
+  Phase1Stats,
+  Phase2Stats,
+  WorkflowConfig,
+} from './types';
+import { normalizeUserSeed, shuffleDeterministic } from './utils/shuffle';
 import { Header } from './components/Header';
 import { AuthModal } from './components/AuthModal';
 import { SurveySection } from './components/SurveySection';
 import { PhotoSwipeSection } from './components/PhotoSwipeSection';
+import { TinderSection } from './components/TinderSection';
+import { Selector3DSection } from './components/Selector3DSection';
+import { BilanTabs } from './components/BilanTabs';
+import { StatsSection } from './components/StatsSection';
 import { SummaryAndStats } from './components/SummaryAndStats';
 import { Loader2 } from 'lucide-react';
 
 const LOCAL_STORAGE_KEY = 'cle_dex_225_user';
 
+const DEFAULT_WORKFLOW: WorkflowConfig = {
+  activePhase: 'phase2',
+  phases: {
+    phase1: {
+      label: 'Phase 1 — Sondage initial',
+      enabled: true,
+      locked: true,
+    },
+    phase2: {
+      label: 'Phase 2 — Premier Vote',
+      enabled: true,
+      locked: false,
+    },
+  },
+  defaultBilan: 'phase2',
+};
+
 export default function App() {
   const [user, setUser] = useState<UserAuth | null>(null);
   const [config, setConfig] = useState<SurveyConfig | null>(null);
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
-  const [swipes, setSwipes] = useState<Record<string, SwipeVote>>({});
-  const [superlikeNotes, setSuperlikeNotes] = useState<Record<string, SuperlikeDetails>>({});
-  const [stats, setStats] = useState<GlobalStats | null>(null);
-  const [activeStep, setActiveStep] = useState<'survey' | 'swipe' | 'post_swipe_survey' | 'stats'>('survey');
+  const [catalog, setCatalog] = useState<CatalogData | null>(null);
+
+  // Phase 1 user state (editable only if workflow.phases.phase1.locked === false)
+  const [phase1Answers, setPhase1Answers] = useState<Record<string, string | string[]>>({});
+  const [phase1Swipes, setPhase1Swipes] = useState<Record<string, SwipeVote>>({});
+  const [phase1Notes, setPhase1Notes] = useState<Record<string, SuperlikeDetails>>({});
+  const [phase1UpdatedAt, setPhase1UpdatedAt] = useState<string | null>(null);
+
+  // Phase 2 user state (editable only if workflow.phases.phase2.locked === false)
+  const [voteSwipes, setVoteSwipes] = useState<Record<string, SwipeVote>>({});
+  const [voteNotes, setVoteNotes] = useState<Record<string, SuperlikeNote>>({});
+  const [builds, setBuilds] = useState<SavedBuild[]>([]);
+  const [voteAnswers, setVoteAnswers] = useState<Record<string, string | string[]>>({});
+
+  // Global stats (separated per phase)
+  const [phase1Stats, setPhase1Stats] = useState<Phase1Stats | null>(null);
+  const [phase2Stats, setPhase2Stats] = useState<Phase2Stats | null>(null);
+
+  const [activeStep, setActiveStep] = useState<AppStep>('tinder');
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoadingAuth, setIsLoadingAuth] = useState(false);
-  const [lastSavedTime, setLastSavedTime] = useState<string | null>(null);
 
-  // 1. Fetch survey configuration from external file via API
-  const fetchConfig = useCallback(async () => {
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [selectorDraft, setSelectorDraft] = useState<BuildDraft | null>(null);
+
+  const preloadedPropImgsRef = useRef<HTMLImageElement[]>([]);
+  const catalogRef = useRef<CatalogData | null>(null);
+  const configRef = useRef<SurveyConfig | null>(null);
+
+  const pendingPhase1Ref = useRef<{
+    user: UserAuth;
+    answers: Record<string, string | string[]>;
+    swipes: Record<string, SwipeVote>;
+    notes: Record<string, SuperlikeDetails>;
+  } | null>(null);
+  const isFlushingPhase1Ref = useRef(false);
+
+  const pendingPhase2Ref = useRef<{
+    user: UserAuth;
+    voteSwipes: Record<string, SwipeVote>;
+    voteNotes: Record<string, SuperlikeNote>;
+    builds: SavedBuild[];
+    voteAnswers: Record<string, string | string[]>;
+  } | null>(null);
+  const isFlushingPhase2Ref = useRef(false);
+  const savedTimerRef = useRef<number | null>(null);
+
+  const workflow: WorkflowConfig = useMemo(() => {
+    const raw = config?.workflow;
+    if (!raw) return DEFAULT_WORKFLOW;
+    return {
+      activePhase: raw.activePhase || DEFAULT_WORKFLOW.activePhase,
+      phases: {
+        phase1: raw.phases?.phase1 || DEFAULT_WORKFLOW.phases.phase1,
+        phase2: raw.phases?.phase2 || DEFAULT_WORKFLOW.phases.phase2,
+      },
+      defaultBilan: raw.defaultBilan || DEFAULT_WORKFLOW.defaultBilan,
+    };
+  }, [config]);
+
+  const phase1Locked = workflow.phases.phase1.locked;
+  const phase2Locked = workflow.phases.phase2.locked;
+
+  const fetchConfig = useCallback(async (): Promise<SurveyConfig | null> => {
     try {
       const res = await fetch('/api/config');
       if (res.ok) {
-        const data = await res.json();
+        const data: SurveyConfig = await res.json();
+        configRef.current = data;
         setConfig(data);
+        return data;
       }
     } catch (err) {
-      console.error('Erreur chargement configuration:', err);
+      console.error('Erreur chargement configuration Phase 1:', err);
     }
+    return null;
   }, []);
 
-  // 2. Fetch global promo statistics
-  const fetchStats = useCallback(async () => {
+  const fetchCatalog = useCallback(async (): Promise<CatalogData | null> => {
+    try {
+      const res = await fetch('/api/catalog');
+      if (res.ok) {
+        const data: CatalogData = await res.json();
+        catalogRef.current = data;
+        setCatalog(data);
+        return data;
+      }
+    } catch (err) {
+      console.error('Erreur chargement catalogue Phase 2:', err);
+    }
+    return null;
+  }, []);
+
+  const fetchPhase1Stats = useCallback(async () => {
     try {
       const res = await fetch('/api/stats');
       if (res.ok) {
-        const data = await res.json();
-        setStats(data);
+        setPhase1Stats(await res.json());
       }
     } catch (err) {
-      console.error('Erreur chargement stats:', err);
+      console.error('Erreur chargement stats Phase 1:', err);
     }
   }, []);
 
-  // 3. Save current user response to server (writes JSON file in data/responses/)
-  const saveResponseToServer = useCallback(
-    async (
-      currentUser: UserAuth,
-      currentAnswers: Record<string, string | string[]>,
-      currentSwipes: Record<string, SwipeVote>,
-      currentNotes: Record<string, SuperlikeDetails> = superlikeNotes
-    ) => {
-      try {
-        const res = await fetch('/api/response', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            buque: currentUser.buque,
-            famss: currentUser.famss,
-            answers: currentAnswers,
-            swipes: currentSwipes,
-            superlikeNotes: currentNotes,
-          }),
-        });
-        if (res.ok) {
-          const result = await res.json();
-          setLastSavedTime(result.data.updatedAt);
-          fetchStats(); // Update aggregated promo meter
-        }
-      } catch (err) {
-        console.error('Erreur sauvegarde réponse:', err);
+  const fetchPhase2Stats = useCallback(async () => {
+    try {
+      const res = await fetch('/api/vote-stats');
+      if (res.ok) {
+        setPhase2Stats(await res.json());
       }
+    } catch (err) {
+      console.error('Erreur chargement stats Phase 2:', err);
+    }
+  }, []);
+
+  const scheduleSavedFade = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      setSaveStatus((curr) => (curr === 'saved' ? 'idle' : curr));
+      savedTimerRef.current = null;
+    }, 2500);
+  }, []);
+
+  const flushPhase1Queue = useCallback(async () => {
+    if (isFlushingPhase1Ref.current) return;
+    isFlushingPhase1Ref.current = true;
+    try {
+      while (pendingPhase1Ref.current) {
+        const snapshot = pendingPhase1Ref.current;
+        pendingPhase1Ref.current = null;
+        if (savedTimerRef.current !== null) {
+          window.clearTimeout(savedTimerRef.current);
+          savedTimerRef.current = null;
+        }
+        setSaveStatus('saving');
+        setSaveError(null);
+
+        try {
+          const res = await fetch('/api/response', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              buque: snapshot.user.buque,
+              famss: snapshot.user.famss,
+              answers: snapshot.answers,
+              swipes: snapshot.swipes,
+              superlikeNotes: snapshot.notes,
+            }),
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const result = await res.json();
+          setPhase1UpdatedAt(result?.data?.updatedAt || new Date().toISOString());
+        } catch (err) {
+          if (!pendingPhase1Ref.current) {
+            pendingPhase1Ref.current = snapshot;
+          }
+          setSaveStatus('error');
+          setSaveError('Échec de sauvegarde (hors-ligne ou erreur serveur)');
+          console.error('Erreur sauvegarde Phase 1:', err);
+          return;
+        }
+      }
+      await fetchPhase1Stats();
+      setSaveStatus('saved');
+      scheduleSavedFade();
+    } finally {
+      isFlushingPhase1Ref.current = false;
+    }
+  }, [fetchPhase1Stats, scheduleSavedFade]);
+
+  const flushPhase2Queue = useCallback(async () => {
+    if (isFlushingPhase2Ref.current) return;
+    isFlushingPhase2Ref.current = true;
+    try {
+      while (pendingPhase2Ref.current) {
+        const snapshot = pendingPhase2Ref.current;
+        pendingPhase2Ref.current = null;
+        if (savedTimerRef.current !== null) {
+          window.clearTimeout(savedTimerRef.current);
+          savedTimerRef.current = null;
+        }
+        setSaveStatus('saving');
+        setSaveError(null);
+
+        try {
+          const res = await fetch('/api/response', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              buque: snapshot.user.buque,
+              famss: snapshot.user.famss,
+              voteSwipes: snapshot.voteSwipes,
+              voteSuperlikeNotes: snapshot.voteNotes,
+              builds: snapshot.builds,
+              voteAnswers: snapshot.voteAnswers,
+            }),
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+        } catch (err) {
+          if (!pendingPhase2Ref.current) {
+            pendingPhase2Ref.current = snapshot;
+          }
+          setSaveStatus('error');
+          setSaveError('Échec de sauvegarde (hors-ligne ou erreur serveur)');
+          console.error('Erreur sauvegarde Phase 2:', err);
+          return;
+        }
+      }
+      await fetchPhase2Stats();
+      setSaveStatus('saved');
+      scheduleSavedFade();
+    } finally {
+      isFlushingPhase2Ref.current = false;
+    }
+  }, [fetchPhase2Stats, scheduleSavedFade]);
+
+  const savePhase1ToServer = useCallback(
+    (
+      currentUser: UserAuth,
+      nextAnswers: Record<string, string | string[]>,
+      nextSwipes: Record<string, SwipeVote>,
+      nextNotes: Record<string, SuperlikeDetails>
+    ) => {
+      if (phase1Locked) return;
+      pendingPhase1Ref.current = {
+        user: currentUser,
+        answers: nextAnswers,
+        swipes: nextSwipes,
+        notes: nextNotes,
+      };
+      flushPhase1Queue();
     },
-    [fetchStats, superlikeNotes]
+    [flushPhase1Queue, phase1Locked]
   );
 
-  // 4. Handle user login
-  const handleLogin = async (auth: UserAuth) => {
-    setIsLoadingAuth(true);
-    try {
-      // Check if user already exists on server
-      const res = await fetch(
-        `/api/user-response?buque=${encodeURIComponent(auth.buque)}&famss=${encodeURIComponent(auth.famss)}`
-      );
-      if (res.ok) {
-        const json = await res.json();
-        if (json.found && json.data) {
-          // Si l'utilisateur avait déjà un enregistrement avec une casse définie, la préserver
-          if (json.data.buque) {
-            auth = {
-              buque: json.data.buque,
-              famss: json.data.famss || auth.famss,
-            };
-          }
-          setAnswers(json.data.answers || {});
-          setSwipes(json.data.swipes || {});
-          setSuperlikeNotes(json.data.superlikeNotes || {});
-          setLastSavedTime(json.data.updatedAt || json.data.submittedAt || null);
+  const savePhase2ToServer = useCallback(
+    (
+      currentUser: UserAuth,
+      nextVoteSwipes: Record<string, SwipeVote>,
+      nextVoteNotes: Record<string, SuperlikeNote>,
+      nextBuilds: SavedBuild[],
+      nextVoteAnswers: Record<string, string | string[]>
+    ) => {
+      if (phase2Locked) return;
+      pendingPhase2Ref.current = {
+        user: currentUser,
+        voteSwipes: nextVoteSwipes,
+        voteNotes: nextVoteNotes,
+        builds: nextBuilds,
+        voteAnswers: nextVoteAnswers,
+      };
+      flushPhase2Queue();
+    },
+    [flushPhase2Queue, phase2Locked]
+  );
 
-          // Smart route based on progress
-          const hasInitialAnswers = Object.keys(json.data.answers || {}).some(
-            (k) => k.startsWith('pre_') || (!k.startsWith('post_') && !k.endsWith('_autre'))
-          );
-          const hasSwipes = Object.keys(json.data.swipes || {}).length > 0;
-          const hasPostSwipe = Object.keys(json.data.answers || {}).some((k) => k.startsWith('post_'));
+  const handleRetrySave = useCallback(() => {
+    if (pendingPhase1Ref.current) flushPhase1Queue();
+    if (pendingPhase2Ref.current) flushPhase2Queue();
+  }, [flushPhase1Queue, flushPhase2Queue]);
 
-          if (hasPostSwipe && hasSwipes && hasInitialAnswers) {
-            setActiveStep('stats');
-          } else if (hasSwipes) {
-            setActiveStep('post_swipe_survey');
-          } else if (hasInitialAnswers) {
-            setActiveStep('swipe');
-          } else {
-            setActiveStep('survey');
-          }
-        } else {
-          // New user
-          setAnswers({});
-          setSwipes({});
-          setSuperlikeNotes({});
-          setActiveStep('survey');
-        }
+  const resolveInitialStep = useCallback(
+    (
+      wf: WorkflowConfig,
+      activeConfig: SurveyConfig | null,
+      activeCatalog: CatalogData | null,
+      loadedAnswers: Record<string, string | string[]>,
+      loadedSwipes: Record<string, SwipeVote>,
+      loadedVoteSwipes: Record<string, SwipeVote>,
+      loadedBuilds: SavedBuild[],
+      loadedVoteAnswers: Record<string, string | string[]>
+    ): AppStep => {
+      const p1 = wf.phases.phase1;
+      const p2 = wf.phases.phase2;
+
+      if (wf.activePhase === 'bilan') {
+        if (wf.defaultBilan === 'phase1' && p1.enabled) return 'stats_survey';
+        return p2.enabled ? 'stats_vote' : 'stats_survey';
       }
 
-      setUser(auth);
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(auth));
-      await fetchStats();
-    } catch (err) {
-      console.error('Erreur connexion:', err);
-    } finally {
-      setIsLoadingAuth(false);
-    }
-  };
+      if (wf.activePhase === 'phase1') {
+        if (!p1.enabled || p1.locked) {
+          return 'stats_survey';
+        }
+        const hasInitialAnswers = Object.keys(loadedAnswers).some(
+          (k) => k.startsWith('pre_') || (!k.startsWith('post_') && !k.endsWith('_autre'))
+        );
+        const hasSwipes = Object.keys(loadedSwipes).length > 0;
+        const hasPostSwipe = Object.keys(loadedAnswers).some((k) => k.startsWith('post_'));
 
-  // 5. Handle user logout / change buque
-  const handleLogout = () => {
-    setUser(null);
-    setAnswers({});
-    setSwipes({});
-    setSuperlikeNotes({});
-    localStorage.removeItem(LOCAL_STORAGE_KEY);
-    setActiveStep('survey');
-  };
+        if (hasPostSwipe && hasSwipes && hasInitialAnswers) return 'stats_survey';
+        if (hasSwipes) return 'post_swipe_survey';
+        if (hasInitialAnswers) return 'swipe';
+        return 'survey';
+      }
 
-  // 6. Update single answer
-  const handleUpdateAnswer = (questionId: string, value: string | string[]) => {
-    const updated = { ...answers, [questionId]: value };
-    setAnswers(updated);
-    if (user) {
-      saveResponseToServer(user, updated, swipes, superlikeNotes);
-    }
-  };
+      // Default: 'phase2'
+      if (!p2.enabled || p2.locked) {
+        return p2.enabled ? 'stats_vote' : 'stats_survey';
+      }
 
-  // 7. Vote on photo in swipe deck
-  const handleVotePhoto = (photoId: string, vote: SwipeVote, details?: SuperlikeDetails) => {
-    const updatedSwipes = { ...swipes, [photoId]: vote };
-    const updatedNotes = { ...superlikeNotes };
-    if (vote === 'superlike' && details) {
-      updatedNotes[photoId] = details;
-    } else if (vote !== 'superlike') {
-      delete updatedNotes[photoId];
-    }
-    setSwipes(updatedSwipes);
-    setSuperlikeNotes(updatedNotes);
-    if (user) {
-      saveResponseToServer(user, answers, updatedSwipes, updatedNotes);
-    }
-  };
+      const allSwiped = Boolean(
+        activeCatalog &&
+          activeCatalog.propositions.length > 0 &&
+          activeCatalog.propositions.every((p) => Boolean(loadedVoteSwipes[p.id]))
+      );
 
-  // 8. Undo vote
-  const handleUndoVote = (photoId: string) => {
-    const updatedSwipes = { ...swipes };
-    const updatedNotes = { ...superlikeNotes };
-    delete updatedSwipes[photoId];
-    delete updatedNotes[photoId];
-    setSwipes(updatedSwipes);
-    setSuperlikeNotes(updatedNotes);
-    if (user) {
-      saveResponseToServer(user, answers, updatedSwipes, updatedNotes);
-    }
-  };
+      if (!allSwiped) return 'tinder';
+      if (loadedBuilds.length === 0) return 'selector';
 
-  // 9. Initial mount: load config, check local storage
+      const post3dQuestions = (activeConfig?.questions || []).filter((q) => q.phase === 'post_3d');
+      const requiredPost3d = post3dQuestions.filter((q) => q.required);
+      const targetQuestions = requiredPost3d.length > 0 ? requiredPost3d : post3dQuestions;
+      if (targetQuestions.length > 0) {
+        const allPost3dDone = targetQuestions.every((q) => {
+          const val = loadedVoteAnswers[q.id];
+          return Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0;
+        });
+        if (!allPost3dDone) return 'post_3d_survey';
+      }
+
+      return 'stats_vote';
+    },
+    []
+  );
+
+  const handleLogin = useCallback(
+    async (
+      auth: UserAuth,
+      loadedCatalog?: CatalogData | null,
+      loadedConfig?: SurveyConfig | null
+    ) => {
+      setIsLoadingAuth(true);
+      try {
+        const activeConfig = loadedConfig || configRef.current;
+        const activeCatalog = loadedCatalog || catalogRef.current;
+        const wf: WorkflowConfig = activeConfig?.workflow || DEFAULT_WORKFLOW;
+
+        let loadedAnswers: Record<string, string | string[]> = {};
+        let loadedSwipes: Record<string, SwipeVote> = {};
+        let loadedNotes: Record<string, SuperlikeDetails> = {};
+        let loadedUpdatedAt: string | null = null;
+        let loadedVoteSwipes: Record<string, SwipeVote> = {};
+        let loadedVoteNotes: Record<string, SuperlikeNote> = {};
+        let loadedBuilds: SavedBuild[] = [];
+        let loadedVoteAnswers: Record<string, string | string[]> = {};
+
+        const res = await fetch(
+          `/api/user-response?buque=${encodeURIComponent(auth.buque)}&famss=${encodeURIComponent(auth.famss)}`
+        );
+        if (res.ok) {
+          const json = await res.json();
+          if (json.found && json.data) {
+            if (json.data.buque) {
+              auth = {
+                buque: json.data.buque,
+                famss: json.data.famss || auth.famss,
+              };
+            }
+            loadedAnswers = json.data.answers || {};
+            loadedSwipes = json.data.swipes || {};
+            loadedNotes = json.data.superlikeNotes || {};
+            loadedUpdatedAt = json.data.updatedAt || json.data.submittedAt || null;
+
+            loadedVoteSwipes = json.data.voteSwipes || {};
+            loadedVoteNotes = json.data.voteSuperlikeNotes || {};
+            loadedBuilds = Array.isArray(json.data.builds) ? json.data.builds : [];
+            loadedVoteAnswers = json.data.voteAnswers || {};
+          }
+        }
+
+        setPhase1Answers(loadedAnswers);
+        setPhase1Swipes(loadedSwipes);
+        setPhase1Notes(loadedNotes);
+        setPhase1UpdatedAt(loadedUpdatedAt);
+
+        setVoteSwipes(loadedVoteSwipes);
+        setVoteNotes(loadedVoteNotes);
+        setBuilds(loadedBuilds);
+        setVoteAnswers(loadedVoteAnswers);
+
+        setActiveStep(
+          resolveInitialStep(
+            wf,
+            activeConfig,
+            activeCatalog,
+            loadedAnswers,
+            loadedSwipes,
+            loadedVoteSwipes,
+            loadedBuilds,
+            loadedVoteAnswers
+          )
+        );
+
+        setUser(auth);
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(auth));
+        fetchPhase1Stats();
+        fetchPhase2Stats();
+      } catch (err) {
+        console.error('Erreur connexion:', err);
+      } finally {
+        setIsLoadingAuth(false);
+      }
+    },
+    [fetchPhase1Stats, fetchPhase2Stats, resolveInitialStep]
+  );
+
   useEffect(() => {
     const init = async () => {
-      await fetchConfig();
-      await fetchStats();
+      const [loadedConfig, loadedCatalog] = await Promise.all([
+        fetchConfig(),
+        fetchCatalog(),
+        fetchPhase1Stats(),
+        fetchPhase2Stats(),
+      ]);
 
-      // Check stored user
       const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (stored) {
         try {
-          const parsed = JSON.parse(stored);
+          const parsed: UserAuth = JSON.parse(stored);
           if (parsed.buque && parsed.famss) {
-            await handleLogin(parsed);
+            await handleLogin(parsed, loadedCatalog, loadedConfig);
           }
         } catch {
           localStorage.removeItem(LOCAL_STORAGE_KEY);
@@ -207,17 +486,180 @@ export default function App() {
     };
 
     init();
-  }, [fetchConfig, fetchStats]);
+  }, [fetchConfig, fetchCatalog, fetchPhase1Stats, fetchPhase2Stats, handleLogin]);
 
-  // Scroll to top automatically when changing steps
+  // Auto-flush pending saves when network returns
+  useEffect(() => {
+    window.addEventListener('online', handleRetrySave);
+    return () => window.removeEventListener('online', handleRetrySave);
+  }, [handleRetrySave]);
+
+  // Warn before closing tab if a save is pending or failed
+  useEffect(() => {
+    if (saveStatus !== 'saving' && saveStatus !== 'error') return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [saveStatus]);
+
+  // Preload first 6 deterministically shuffled Tinder proposition images
+  useEffect(() => {
+    if (!catalog?.propositions.length) return;
+    const list = user
+      ? shuffleDeterministic(
+          catalog.propositions,
+          normalizeUserSeed(user.buque, user.famss)
+        )
+      : catalog.propositions;
+    preloadedPropImgsRef.current = list.slice(0, 6).map((item) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = item.url;
+      img.decode?.().catch(() => {});
+      return img;
+    });
+  }, [catalog, user]);
+
+  // Scroll to top when changing steps
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [activeStep]);
 
-  if (isInitializing || !config) {
+  const handleNavigate = useCallback(
+    (step: AppStep) => {
+      const p1 = workflow.phases.phase1;
+      const p2 = workflow.phases.phase2;
+
+      if (step === 'survey' || step === 'swipe' || step === 'post_swipe_survey') {
+        if (!p1.enabled || p1.locked) return;
+      }
+      if (step === 'tinder' || step === 'selector' || step === 'post_3d_survey') {
+        if (!p2.enabled || p2.locked) return;
+      }
+      if (step === 'stats_survey' && !p1.enabled) return;
+      if (step === 'stats_vote' && !p2.enabled) return;
+
+      setActiveStep(step);
+    },
+    [workflow]
+  );
+
+  const handleLogout = () => {
+    localStorage.removeItem(LOCAL_STORAGE_KEY);
+    pendingPhase1Ref.current = null;
+    pendingPhase2Ref.current = null;
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    setSaveStatus('idle');
+    setSaveError(null);
+    setSelectorDraft(null);
+    setUser(null);
+    setPhase1Answers({});
+    setPhase1Swipes({});
+    setPhase1Notes({});
+    setPhase1UpdatedAt(null);
+    setVoteSwipes({});
+    setVoteNotes({});
+    setBuilds([]);
+    setVoteAnswers({});
+    setActiveStep(workflow.activePhase === 'phase1' && !phase1Locked ? 'survey' : 'tinder');
+  };
+
+  // Phase 1 handlers (active only when phase1Locked === false)
+  const handleUpdatePhase1Answer = (questionId: string, value: string | string[]) => {
+    if (!user || phase1Locked) return;
+    const updated = { ...phase1Answers, [questionId]: value };
+    setPhase1Answers(updated);
+    savePhase1ToServer(user, updated, phase1Swipes, phase1Notes);
+  };
+
+  const handleVotePhase1Photo = (
+    photoId: string,
+    vote: SwipeVote,
+    details?: SuperlikeDetails
+  ) => {
+    if (!user || phase1Locked) return;
+    const updatedSwipes = { ...phase1Swipes, [photoId]: vote };
+    const updatedNotes = { ...phase1Notes };
+    if (vote === 'superlike' && details) {
+      updatedNotes[photoId] = details;
+    } else if (vote !== 'superlike') {
+      delete updatedNotes[photoId];
+    }
+    setPhase1Swipes(updatedSwipes);
+    setPhase1Notes(updatedNotes);
+    savePhase1ToServer(user, phase1Answers, updatedSwipes, updatedNotes);
+  };
+
+  const handleUndoPhase1Photo = (photoId: string) => {
+    if (!user || phase1Locked) return;
+    const updatedSwipes = { ...phase1Swipes };
+    const updatedNotes = { ...phase1Notes };
+    delete updatedSwipes[photoId];
+    delete updatedNotes[photoId];
+    setPhase1Swipes(updatedSwipes);
+    setPhase1Notes(updatedNotes);
+    savePhase1ToServer(user, phase1Answers, updatedSwipes, updatedNotes);
+  };
+
+  // Phase 2 handlers (active only when phase2Locked === false)
+  const handleVote = (propId: string, vote: SwipeVote, comment?: string) => {
+    if (!user || phase2Locked) return;
+    const nextSwipes = { ...voteSwipes, [propId]: vote };
+    const nextNotes = { ...voteNotes };
+    if (vote === 'superlike' && comment) {
+      nextNotes[propId] = { comment, updatedAt: new Date().toISOString() };
+    } else if (vote !== 'superlike') {
+      delete nextNotes[propId];
+    }
+    setVoteSwipes(nextSwipes);
+    setVoteNotes(nextNotes);
+    savePhase2ToServer(user, nextSwipes, nextNotes, builds, voteAnswers);
+  };
+
+  const handleUndoSwipe = (propId: string) => {
+    if (!user || phase2Locked) return;
+    const nextSwipes = { ...voteSwipes };
+    const nextNotes = { ...voteNotes };
+    delete nextSwipes[propId];
+    delete nextNotes[propId];
+    setVoteSwipes(nextSwipes);
+    setVoteNotes(nextNotes);
+    savePhase2ToServer(user, nextSwipes, nextNotes, builds, voteAnswers);
+  };
+
+  const handleResetSwipes = () => {
+    if (!user || phase2Locked) return;
+    setVoteSwipes({});
+    setVoteNotes({});
+    savePhase2ToServer(user, {}, {}, builds, voteAnswers);
+  };
+
+  const handleSaveBuilds = (nextBuilds: SavedBuild[]) => {
+    if (!user || phase2Locked) return;
+    setBuilds(nextBuilds);
+    savePhase2ToServer(user, voteSwipes, voteNotes, nextBuilds, voteAnswers);
+  };
+
+  const handleUpdatePhase2Answer = (questionId: string, value: string | string[]) => {
+    if (!user || phase2Locked) return;
+    const updated = { ...voteAnswers, [questionId]: value };
+    setVoteAnswers(updated);
+    savePhase2ToServer(user, voteSwipes, voteNotes, builds, updated);
+  };
+
+  if (isInitializing || !catalog || !config) {
     return (
       <div className="min-h-screen bg-stone-950 flex flex-col items-center justify-center gap-3 text-stone-400 relative overflow-hidden">
-        <div className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-[0.05] select-none" aria-hidden="true">
+        <div
+          className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-[0.05] select-none"
+          aria-hidden="true"
+        >
           <img src="/AM_TRADS_Arrondi.svg" alt="" className="w-80 max-w-sm object-contain" />
         </div>
         <Loader2 className="w-8 h-8 animate-spin text-amber-500 relative z-10" />
@@ -228,37 +670,57 @@ export default function App() {
     );
   }
 
-  // Calculate completion percentages for each phase
+  // Phase 1 completion metrics (for Header progress indicators)
   const initialQuestions = config.questions.filter((q) => !q.phase || q.phase === 'initial');
   const completedInitialQuestions = initialQuestions.filter((q) => {
-    const v = answers[q.id];
+    const v = phase1Answers[q.id];
     return Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0;
   }).length;
-  const surveyProgress = initialQuestions.length > 0 
-    ? Math.round((completedInitialQuestions / initialQuestions.length) * 100)
-    : 0;
+  const surveyProgress =
+    initialQuestions.length > 0
+      ? Math.round((completedInitialQuestions / initialQuestions.length) * 100)
+      : 0;
 
   const swipeBatchSize = config.swipeBatchSize ?? config.project?.swipeBatchSize ?? 30;
-  const completedSwipes = Object.keys(swipes).length;
+  const completedSwipes = Object.keys(phase1Swipes).length;
   const targetSwipeCount = Math.min(swipeBatchSize, config.photos.length);
-  const swipeProgress = targetSwipeCount > 0
-    ? Math.min(100, Math.round((completedSwipes / targetSwipeCount) * 100))
-    : 0;
+  const swipeProgress =
+    targetSwipeCount > 0 ? Math.min(100, Math.round((completedSwipes / targetSwipeCount) * 100)) : 0;
 
   const postSwipeQuestions = config.questions.filter((q) => q.phase === 'post_swipe');
   const completedPostSwipeQuestions = postSwipeQuestions.filter((q) => {
-    const v = answers[q.id];
+    const v = phase1Answers[q.id];
     return Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0;
   }).length;
-  const postSwipeProgress = postSwipeQuestions.length > 0
-    ? Math.round((completedPostSwipeQuestions / postSwipeQuestions.length) * 100)
-    : 0;
+  const postSwipeProgress =
+    postSwipeQuestions.length > 0
+      ? Math.round((completedPostSwipeQuestions / postSwipeQuestions.length) * 100)
+      : 0;
 
-  const hasCompletedBoth = surveyProgress === 100 && swipeProgress === 100 && postSwipeProgress === 100;
+  const tinderDone = Boolean(
+    catalog.propositions.length > 0 &&
+      catalog.propositions.every((p) => Boolean(voteSwipes[p.id]))
+  );
+
+  const post3dQuestions = config.questions.filter((q) => q.phase === 'post_3d');
+  const requiredPost3d = post3dQuestions.filter((q) => q.required);
+  const post3dTarget = requiredPost3d.length > 0 ? requiredPost3d : post3dQuestions;
+  const completedPost3d = post3dTarget.filter((q) => {
+    const v = voteAnswers[q.id];
+    return Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0;
+  }).length;
+  const post3dProgress =
+    post3dTarget.length > 0 ? Math.round((completedPost3d / post3dTarget.length) * 100) : 100;
+
+  const lockViewport = Boolean(user && (activeStep === 'tinder' || activeStep === 'selector'));
 
   return (
-    <div className="min-h-screen flex flex-col bg-stone-950 text-stone-100 selection:bg-amber-500 selection:text-stone-950 relative overflow-x-hidden">
-      {/* Background SVG - AM Traditions Arrondi en grand arrière-plan */}
+    <div
+      className={`${
+        lockViewport ? 'h-dvh overflow-hidden' : 'min-h-dvh'
+      } flex flex-col bg-stone-950 text-stone-100 selection:bg-amber-500 selection:text-stone-950 relative overflow-x-hidden`}
+    >
+      {/* Background Watermark */}
       <div
         className="fixed inset-0 pointer-events-none z-0 flex items-center justify-center overflow-hidden select-none"
         aria-hidden="true"
@@ -266,91 +728,162 @@ export default function App() {
         <img
           src="/AM_TRADS_Arrondi.svg"
           alt=""
-          className="w-[94vw] max-w-5xl max-h-[88vh] object-contain opacity-[0.11] pointer-events-none filter drop-shadow-[0_0_100px_rgba(245,158,11,0.28)]"
+          className="w-[94vw] max-w-5xl max-h-[88vh] object-contain opacity-[0.06] pointer-events-none"
         />
-        {/* Subtle radial vignette gradient to soften periphery */}
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_35%,rgba(12,10,9,0.72)_90%)]" />
       </div>
 
-      {/* Header with Promo Badge & Stepper */}
       <Header
         user={user}
         onLogout={handleLogout}
         activeStep={activeStep}
-        onNavigate={setActiveStep}
+        onNavigate={handleNavigate}
+        workflow={workflow}
         surveyProgress={surveyProgress}
         swipeProgress={swipeProgress}
         postSwipeProgress={postSwipeProgress}
-        hasCompletedBoth={hasCompletedBoth}
+        tinderDone={tinderDone}
+        buildsCount={builds.length}
+        post3dProgress={post3dProgress}
+        saveStatus={saveStatus}
+        saveError={saveError}
+        onRetrySave={handleRetrySave}
       />
 
-      {/* Main Content Area */}
-      <main className="flex-1 flex flex-col relative z-10">
+      <main
+        className={`relative z-10 flex-1 ${
+          lockViewport ? 'min-h-0 overflow-hidden' : 'pb-8'
+        }`}
+      >
         {!user ? (
-          <AuthModal onLogin={handleLogin} isLoading={isLoadingAuth} />
+          <AuthModal onLogin={handleLogin} isLoading={isLoadingAuth} workflow={workflow} />
+        ) : activeStep === 'survey' && !phase1Locked ? (
+          <SurveySection
+            config={config}
+            answers={phase1Answers}
+            onUpdateAnswer={handleUpdatePhase1Answer}
+            onGoToSwipe={() => handleNavigate('swipe')}
+            phase="initial"
+            stepBadge="Questionnaire préliminaire"
+            finishLabel="Passer aux Inspirations"
+          />
+        ) : activeStep === 'swipe' && !phase1Locked ? (
+          <PhotoSwipeSection
+            photos={config.photos}
+            swipes={phase1Swipes}
+            superlikeNotes={phase1Notes}
+            user={user}
+            batchSize={swipeBatchSize}
+            onVote={handleVotePhase1Photo}
+            onUndo={handleUndoPhase1Photo}
+            onFinish={() => handleNavigate('post_swipe_survey')}
+            onBackToSurvey={() => handleNavigate('survey')}
+          />
+        ) : activeStep === 'post_swipe_survey' && !phase1Locked ? (
+          <SurveySection
+            config={config}
+            answers={phase1Answers}
+            onUpdateAnswer={handleUpdatePhase1Answer}
+            onGoToSwipe={() => handleNavigate('stats_survey')}
+            phase="post_swipe"
+            stepBadge="Questions secondaires"
+            finishLabel="Découvrir le Bilan & Tendances"
+            onBack={() => handleNavigate('swipe')}
+            backLabel="Revoir les Inspirations"
+          />
+        ) : activeStep === 'tinder' && !phase2Locked ? (
+          <TinderSection
+            user={user}
+            propositions={catalog.propositions}
+            swipes={voteSwipes}
+            superlikeNotes={voteNotes}
+            onVote={handleVote}
+            onUndo={handleUndoSwipe}
+            onResetAll={handleResetSwipes}
+            onNextStep={() => handleNavigate('selector')}
+          />
+        ) : activeStep === 'selector' && !phase2Locked ? (
+          <Selector3DSection
+            catalog={catalog}
+            builds={builds}
+            onSaveBuilds={handleSaveBuilds}
+            onNextStep={() => handleNavigate('post_3d_survey')}
+            initialDraft={selectorDraft}
+            onConsumeDraft={() => setSelectorDraft(null)}
+          />
+        ) : activeStep === 'post_3d_survey' && !phase2Locked ? (
+          <SurveySection
+            config={config}
+            answers={voteAnswers}
+            onUpdateAnswer={handleUpdatePhase2Answer}
+            onGoToSwipe={() => handleNavigate('stats_vote')}
+            phase="post_3d"
+            stepBadge="Questions post-3D"
+            finishLabel="Découvrir le Bilan"
+            onBack={() => handleNavigate('selector')}
+            backLabel="Retour au Sélectionneur 3D"
+          />
+        ) : activeStep === 'stats_survey' ? (
+          <>
+            <BilanTabs
+              activeBilan="stats_survey"
+              onSelect={handleNavigate}
+              workflow={workflow}
+              phase2Voters={phase2Stats?.totalResponses}
+              phase1Voters={phase1Stats?.totalResponses}
+            />
+            <SummaryAndStats
+              user={user}
+              config={config}
+              answers={phase1Answers}
+              swipes={phase1Swipes}
+              superlikeNotes={phase1Notes}
+              stats={phase1Stats}
+              onRefreshStats={fetchPhase1Stats}
+              phase1UpdatedAt={phase1UpdatedAt}
+              isLocked={phase1Locked}
+              onEditAnswers={
+                !phase1Locked ? (step) => handleNavigate(step || 'survey') : undefined
+              }
+            />
+          </>
         ) : (
           <>
-            {activeStep === 'survey' && (
-              <SurveySection
-                config={config}
-                answers={answers}
-                onUpdateAnswer={handleUpdateAnswer}
-                onGoToSwipe={() => setActiveStep('swipe')}
-                phase="initial"
-                stepBadge="Questionnaire préliminaire"
-                finishLabel="Passer aux Inspirations"
-              />
-            )}
-
-            {activeStep === 'swipe' && (
-              <PhotoSwipeSection
-                photos={config.photos}
-                swipes={swipes}
-                superlikeNotes={superlikeNotes}
-                user={user}
-                batchSize={swipeBatchSize}
-                onVote={handleVotePhoto}
-                onUndo={handleUndoVote}
-                onFinish={() => setActiveStep('post_swipe_survey')}
-                onBackToSurvey={() => setActiveStep('survey')}
-              />
-            )}
-
-            {activeStep === 'post_swipe_survey' && (
-              <SurveySection
-                config={config}
-                answers={answers}
-                onUpdateAnswer={handleUpdateAnswer}
-                onGoToSwipe={() => setActiveStep('stats')}
-                phase="post_swipe"
-                stepBadge="Questions secondaires"
-                finishLabel="Découvrir le Bilan & Tendances"
-                onBack={() => setActiveStep('swipe')}
-                backLabel="Revoir les Inspirations"
-              />
-            )}
-
-            {activeStep === 'stats' && (
-              <SummaryAndStats
-                user={user}
-                config={config}
-                answers={answers}
-                swipes={swipes}
-                superlikeNotes={superlikeNotes}
-                stats={stats}
-                onEditAnswers={(step) => setActiveStep(step || 'survey')}
-                onRefreshStats={fetchStats}
-                lastSavedTime={lastSavedTime}
-              />
-            )}
+            <BilanTabs
+              activeBilan="stats_vote"
+              onSelect={handleNavigate}
+              workflow={workflow}
+              phase2Voters={phase2Stats?.totalResponses}
+              phase1Voters={phase1Stats?.totalResponses}
+            />
+            <StatsSection
+              user={user}
+              stats={phase2Stats}
+              catalog={catalog}
+              config={config}
+              builds={builds}
+              swipes={voteSwipes}
+              voteAnswers={voteAnswers}
+              onDeleteBuild={(id) => handleSaveBuilds(builds.filter((b) => b.id !== id))}
+              onClearBuilds={() => handleSaveBuilds([])}
+              onResetSwipes={handleResetSwipes}
+              onRefresh={fetchPhase2Stats}
+              onNavigate={handleNavigate}
+              onLoadBuildInSelector={(draft) => {
+                setSelectorDraft(draft);
+                handleNavigate('selector');
+              }}
+              isLocked={phase2Locked}
+            />
           </>
         )}
       </main>
 
-      {/* Discrete Footer */}
-      <footer className="border-t border-stone-900 py-4 px-6 text-center text-xs text-stone-500 font-mono">
-        <p>Projet Clé d'Ex — Promotion Gadzarts 225 • École Nationale Supérieure d'Arts et Métiers</p>
-      </footer>
+      {!lockViewport && (
+        <footer className="relative z-10 border-t border-stone-900 py-4 px-6 text-center text-xs text-stone-500 font-mono">
+          <p>Projet Clé d'Ex — Promotion Gadzarts 225 • École Nationale Supérieure d'Arts et Métiers</p>
+        </footer>
+      )}
     </div>
   );
 }

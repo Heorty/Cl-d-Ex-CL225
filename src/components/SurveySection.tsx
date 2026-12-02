@@ -13,7 +13,7 @@ interface SurveySectionProps {
   answers: Record<string, string | string[]>;
   onUpdateAnswer: (questionId: string, value: string | string[]) => void;
   onGoToSwipe: () => void;
-  phase?: 'initial' | 'post_swipe';
+  phase?: 'initial' | 'post_swipe' | 'post_3d';
   stepBadge?: string;
   stepTitle?: string;
   finishLabel?: string;
@@ -36,10 +36,17 @@ export const SurveySection: React.FC<SurveySectionProps> = ({
   const [currentIdx, setCurrentIdx] = useState(0);
   const topRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    setCurrentIdx(0);
+  }, [phase]);
+
   // Filter questions for the active phase
   const questions = config.questions.filter((q) => {
     if (phase === 'post_swipe') {
       return q.phase === 'post_swipe';
+    }
+    if (phase === 'post_3d') {
+      return q.phase === 'post_3d';
     }
     // phase 'initial': questions marked initial or questions without phase
     return !q.phase || q.phase === 'initial';
@@ -67,7 +74,8 @@ export const SurveySection: React.FC<SurveySectionProps> = ({
     return typeof val === 'string' && val.trim().length > 0;
   }).length;
 
-  const progressPercent = Math.round((completedCount / questions.length) * 100);
+  const progressPercent =
+    questions.length > 0 ? Math.round((completedCount / questions.length) * 100) : 0;
 
   const handleSingleSelect = (val: string) => {
     if (!currentQuestion) return;
@@ -197,7 +205,8 @@ export const SurveySection: React.FC<SurveySectionProps> = ({
 
           {currentQuestion.subtitle &&
             currentQuestion.subtitle !== 'Questionnaire préliminaire' &&
-            currentQuestion.subtitle !== 'Questions secondaires' && (
+            currentQuestion.subtitle !== 'Questions secondaires' &&
+            currentQuestion.subtitle !== 'Questions post-3D' && (
               <p className="text-[11px] sm:text-xs text-stone-400 mb-2 leading-snug">
                 {currentQuestion.subtitle}
               </p>

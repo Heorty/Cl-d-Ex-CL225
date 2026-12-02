@@ -8,6 +8,22 @@
     "swipeBatchSize": 30
   },
   "swipeBatchSize": 30,
+  "workflow": {
+    "activePhase": "phase2",
+    "phases": {
+      "phase1": {
+        "label": "Phase 1 — Sondage initial",
+        "enabled": true,
+        "locked": true
+      },
+      "phase2": {
+        "label": "Phase 2 — Premier Vote",
+        "enabled": true,
+        "locked": false
+      }
+    },
+    "defaultBilan": "phase2"
+  },
   "questions": [
     {
       "id": "pre_connaissance",
@@ -238,6 +254,154 @@
       "required": false,
       "phase": "post_swipe",
       "placeholder": "Idées, remarques, suggestions pour la réalisation collective de notre clé d'Ex..."
+    },
+    {
+      "id": "vote_satisfaction_propositions",
+      "title": "1. Est-ce que tu trouves satisfaisantes les propositions faites ?",
+      "subtitle": "Questions post-3D",
+      "type": "single_choice",
+      "required": true,
+      "phase": "post_3d",
+      "options": [
+        {
+          "value": "tres_satisfaisantes",
+          "label": "Très satisfaisantes"
+        },
+        {
+          "value": "plutot_satisfaisantes",
+          "label": "Plutôt satisfaisantes"
+        },
+        {
+          "value": "peu_satisfaisantes",
+          "label": "Peu satisfaisantes"
+        },
+        {
+          "value": "pas_du_tout_satisfaisantes",
+          "label": "Pas du tout satisfaisantes"
+        }
+      ]
+    },
+    {
+      "id": "vote_projection_etoile",
+      "title": "2. Que penses-tu d'intégrer une projection d'étoile à travers le zapointe ?",
+      "subtitle": "Questions post-3D",
+      "type": "single_choice",
+      "required": true,
+      "phase": "post_3d",
+      "options": [
+        {
+          "value": "excellente_idee",
+          "label": "Excellente idée, je suis à fond pour !"
+        },
+        {
+          "value": "plutot_pour",
+          "label": "Plutôt pour, si c'est bien intégré"
+        },
+        {
+          "value": "sans_avis",
+          "label": "Mitigé / sans avis"
+        },
+        {
+          "value": "plutot_contre",
+          "label": "Plutôt contre, je préfère rester sobre"
+        }
+      ]
+    },
+    {
+      "id": "vote_symbolique_escalier",
+      "title": "3. L'escalier pourrait symboliser le départ du socle (parpaing) jusqu'au sommet du zapointe (Gadz'Art, Prom'ss), un avis ?",
+      "subtitle": "Questions post-3D",
+      "type": "single_choice",
+      "required": true,
+      "phase": "post_3d",
+      "options": [
+        {
+          "value": "symbole_tres_fort",
+          "label": "J'adore la symbolique, très forte !"
+        },
+        {
+          "value": "bonne_idee",
+          "label": "Bonne idée, j'aime bien"
+        },
+        {
+          "value": "neutre",
+          "label": "Neutre / pas indispensable"
+        },
+        {
+          "value": "pas_convaincu",
+          "label": "Pas convaincu par cette idée"
+        }
+      ]
+    },
+    {
+      "id": "vote_compartiment_secret",
+      "title": "4. Que penses-tu d'insérer un compartiment secret pour y mettre des lettres ou des souvenirs ?",
+      "subtitle": "Questions post-3D",
+      "type": "single_choice",
+      "required": true,
+      "phase": "post_3d",
+      "options": [
+        {
+          "value": "excellente_idee",
+          "label": "Excellente idée, incontournable !"
+        },
+        {
+          "value": "plutot_pour",
+          "label": "Plutôt pour, si ça reste discret et solide"
+        },
+        {
+          "value": "sans_avis",
+          "label": "Mitigé / sans avis"
+        },
+        {
+          "value": "plutot_contre",
+          "label": "Plutôt contre, pas nécessaire"
+        }
+      ]
+    },
+    {
+      "id": "vote_suggestions_compiles",
+      "title": "5. As-tu des suggestions à faire ? Des compiles ?",
+      "subtitle": "Réponse libre",
+      "type": "text",
+      "required": false,
+      "phase": "post_3d",
+      "placeholder": "Tes suggestions, idées de compiles, détails à ajuster..."
+    },
+    {
+      "id": "vote_travail_strass",
+      "title": "6. Que penses-tu du travail de la strass Clé d'Ex ?",
+      "subtitle": "Questions post-3D",
+      "type": "single_choice",
+      "required": true,
+      "phase": "post_3d",
+      "options": [
+        {
+          "value": "excellent",
+          "label": "Excellent travail, au top !"
+        },
+        {
+          "value": "tres_bien",
+          "label": "Très bon travail"
+        },
+        {
+          "value": "correct",
+          "label": "Correct, peut encore être amélioré"
+        },
+        {
+          "value": "insuffisant",
+          "label": "À revoir / pas convaincu"
+        }
+      ]
+    },
+    {
+      "id": "vote_remarques_organisation",
+      "title": "7. Des remarques à faire sur l'organisation ?",
+      "subtitle": "Réponse libre",
+      "type": "text",
+      "required": false,
+      "phase": "post_3d",
+      "placeholder": "Partage tes remarques ou axes d'amélioration sur l'organisation..."
     }
   ],
   "photos": [

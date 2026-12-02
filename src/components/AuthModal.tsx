@@ -1,26 +1,62 @@
 import React, { useState } from 'react';
-import { UserAuth } from '../types';
-import { KeyRound, Shield, ArrowRight, Sparkles, Loader2 } from 'lucide-react';
+import { UserAuth, WorkflowConfig } from '../types';
+import { KeyRound, ArrowRight, Loader2, Shield, Lock, Sparkles } from 'lucide-react';
 
 interface AuthModalProps {
   onLogin: (auth: UserAuth) => Promise<void>;
   isLoading?: boolean;
+  workflow?: WorkflowConfig;
 }
 
-export const AuthModal: React.FC<AuthModalProps> = ({ onLogin, isLoading = false }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({
+  onLogin,
+  isLoading = false,
+  workflow,
+}) => {
   const [buque, setBuque] = useState('');
   const [famss, setFamss] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  // Normalisation intelligente : la casse n'a pas d'importance
+  const p1Locked = workflow?.phases.phase1.locked ?? true;
+  const p2Locked = workflow?.phases.phase2.locked ?? false;
+  const activePhase = workflow?.activePhase ?? 'phase2';
+
+  let heading = 'Premier Vote Design';
+  let statusPill = 'Phase 1 (Sondage) clôturée';
+  let statusLocked = true;
+  let subtitle =
+    "Identifie-toi avec ta même Buque et Fam'ss pour passer au Premier Vote (Propositions + Sélectionneur 3D) et consulter les 2 bilans.";
+  let buttonLabel = 'Accéder au Premier Vote';
+
+  if (p1Locked && p2Locked) {
+    heading = 'Consultation des Bilans';
+    statusPill = 'Phases 1 & 2 clôturées — Lecture seule';
+    statusLocked = true;
+    subtitle =
+      "Identifie-toi avec ta Buque et ta Fam'ss pour consulter les résultats et bilans de la promotion 225.";
+    buttonLabel = 'Consulter les Bilans';
+  } else if (activePhase === 'phase1' && !p1Locked) {
+    heading = 'Consultation & Idéation';
+    statusPill = 'Phase 1 — Sondage en cours';
+    statusLocked = false;
+    subtitle =
+      "Identifie-toi avec ta Buque et ta Fam'ss pour répondre au sondage initial et découvrir les inspirations.";
+    buttonLabel = 'Accéder au sondage';
+  } else if (activePhase === 'bilan') {
+    heading = 'Bilans de la Promo 225';
+    statusPill = p1Locked && !p2Locked ? 'Phase 1 clôturée • Phase 2 ouverte' : 'Bilans disponibles';
+    statusLocked = p1Locked;
+    subtitle =
+      "Identifie-toi avec ta Buque et ta Fam'ss pour consulter les résultats collectifs.";
+    buttonLabel = 'Accéder aux Bilans';
+  }
+
   const normalizeBuque = (raw: string): string => {
     const trimmed = raw.trim();
     if (!trimmed) return '';
-    // Si tout en minuscules ou tout en majuscules, mettre la 1ère lettre en majuscule
     if (trimmed === trimmed.toLowerCase() || trimmed === trimmed.toUpperCase()) {
       return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
     }
-    // Sinon conserver la casse mixte en s'assurant que la première lettre est majuscule
     return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   };
 
@@ -46,35 +82,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onLogin, isLoading = false
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/70 backdrop-blur-md">
-      <div className="w-full max-w-md bg-stone-900/60 backdrop-blur-xl border border-stone-800/80 rounded-2xl shadow-2xl p-6 sm:p-8 relative overflow-hidden">
-        {/* Subtle decorative glow */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/75 backdrop-blur-md">
+      <div className="w-full max-w-md bg-stone-900/70 backdrop-blur-xl border border-stone-800/80 rounded-2xl shadow-2xl p-6 sm:p-8 relative overflow-hidden">
         <div className="absolute -top-24 -right-24 w-48 h-48 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-stone-700/15 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-72 h-72 pointer-events-none opacity-[0.05] select-none" aria-hidden="true">
+        <div
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-72 h-72 pointer-events-none opacity-[0.05] select-none"
+          aria-hidden="true"
+        >
           <img src="/AM_TRADS_Arrondi.svg" alt="" className="w-full h-full object-contain" />
         </div>
 
-        {/* Emblème & Titre */}
-        <div className="text-center mb-6">
+        <div className="text-center mb-6 relative z-10">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 mb-4 shadow-inner">
             <KeyRound className="w-7 h-7" />
           </div>
           <p className="text-xs font-mono uppercase tracking-widest text-amber-400 font-semibold mb-1">
-            Cl225 • Clé d'Ex
+            Clun'ss 225 • Clé d'Ex
           </p>
-          <h2 className="text-2xl font-bold text-stone-100 font-serif">
-            Identification
-          </h2>
-          <p className="text-sm text-stone-400 mt-1 max-w-xs mx-auto">
-            Accès réservé aux membres de la promo 225 pour recueillir des idées.
+          <h2 className="text-2xl font-bold text-stone-100 font-serif">{heading}</h2>
+          <div className="inline-flex items-center gap-1.5 mt-2 px-2.5 py-1 rounded-full bg-stone-950/80 border border-stone-800 text-[11px] font-mono text-stone-300">
+            {statusLocked ? (
+              <Lock className="w-3 h-3 text-amber-400" />
+            ) : (
+              <Sparkles className="w-3 h-3 text-emerald-400" />
+            )}
+            <span>{statusPill}</span>
+          </div>
+          <p className="text-xs sm:text-sm text-stone-400 mt-2.5 max-w-sm mx-auto leading-relaxed">
+            {subtitle}
           </p>
         </div>
 
-        {/* Formulaire sans mot de passe */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4 relative z-10">
           <div>
-            <label htmlFor="buque-input" className="block text-xs font-semibold uppercase tracking-wider text-stone-300 mb-1.5">
+            <label
+              htmlFor="buque-input"
+              className="block text-xs font-semibold uppercase tracking-wider text-stone-300 mb-1.5"
+            >
               Ta Buque <span className="text-amber-400">*</span>
             </label>
             <input
@@ -85,12 +130,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onLogin, isLoading = false
               placeholder="Ex: Rapido, Geox..."
               value={buque}
               onChange={(e) => setBuque(e.target.value)}
-              className="w-full px-4 py-3 bg-stone-950/60 backdrop-blur-sm border border-stone-800/80 focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-stone-100 placeholder-stone-600 transition-all outline-none text-sm"
+              className="w-full px-4 py-3 bg-stone-950/60 border border-stone-800/80 focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-stone-100 placeholder-stone-600 transition-all outline-none text-sm"
             />
           </div>
 
           <div>
-            <label htmlFor="famss-input" className="block text-xs font-semibold uppercase tracking-wider text-stone-300 mb-1.5">
+            <label
+              htmlFor="famss-input"
+              className="block text-xs font-semibold uppercase tracking-wider text-stone-300 mb-1.5"
+            >
               Ta Fam'ss <span className="text-amber-400">*</span>
             </label>
             <input
@@ -100,10 +148,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onLogin, isLoading = false
               placeholder="Ex: 25, 112, 7..."
               value={famss}
               onChange={(e) => setFamss(e.target.value)}
-              className="w-full px-4 py-3 bg-stone-950/60 backdrop-blur-sm border border-stone-800/80 focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-stone-100 placeholder-stone-600 transition-all outline-none text-sm font-mono"
+              className="w-full px-4 py-3 bg-stone-950/60 border border-stone-800/80 focus:border-amber-500/70 focus:ring-2 focus:ring-amber-500/20 rounded-xl text-stone-100 placeholder-stone-600 transition-all outline-none text-sm font-mono"
             />
             <p className="text-[11px] text-stone-500 mt-1">
-              Pas besoin de mot de passe. La casse (majuscules / minuscules) n'a pas d'importance.
+              Aucun mot de passe requis. La casse (majuscules / minuscules) n'a pas d'importance.
             </p>
           </div>
 
@@ -120,16 +168,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onLogin, isLoading = false
           >
             {isLoading ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin text-stone-950" />
-                <span>Chargement de tes réponses...</span>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Chargement...
               </>
             ) : (
               <>
-                <span>Accéder au sondage</span>
-                <ArrowRight className="w-4 h-4 text-stone-950" />
+                {buttonLabel}
+                <ArrowRight className="w-4 h-4" />
               </>
             )}
           </button>
+
+          <div className="flex items-center justify-center gap-1.5 pt-2 text-[11px] text-stone-500">
+            <Shield className="w-3.5 h-3.5 text-amber-500/60" />
+            <span>Réservé à la promo Clun'ss 225</span>
+          </div>
         </form>
       </div>
     </div>

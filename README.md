@@ -1,247 +1,128 @@
-# Clé d'Ex 225 — Plateforme de Consultation & d'Inspirations
+# Clé d'Ex 225 — Plateforme Unifiée (Sondage Phase 1 + Premier Vote Phase 2)
 
-Application web conçue pour la promotion **Clun'ss 225** afin de recueillir les avis, inspirations et idées pour la conception collective de la **Clé d'Ex**.
-
----
-
-## 📋 Table des matières
-
-1. [Fonctionnement de l'application](#-fonctionnement-de-lapplication)
-2. [Architecture technique](#-architecture-technique)
-3. [Structure des dossiers](#-structure-des-dossiers)
-4. [Prérequis](#-prérequis)
-5. [Installation & Démarrage rapide](#-installation--démarrage-rapide)
-6. [Déploiement sur serveur personnel (Auto-hébergement)](#-déploiement-sur-serveur-personnel-auto-hébergement)
-   - [Option A : Node.js avec PM2 (Recommandé)](#option-a--nodejs-avec-pm2-recommandé)
-   - [Option B : Conteneur Docker](#option-b--conteneur-docker)
-   - [Accès distant (Cloudflare Tunnel ou Reverse Proxy)](#accès-distant-cloudflare-tunnel-ou-reverse-proxy)
-7. [Personnalisation & Administration](#-personnalisation--administration)
-8. [Sauvegarde des données](#-sauvegarde-des-données)
+Application web unifiée pour la promotion **Clun'ss 225**, construite dans la continuité directe du dépôt [Heorty/Cl-d-Ex-CL225](https://github.com/Heorty/Cl-d-Ex-CL225.git). Elle conserve l'intégralité de la **Phase 1 (Sondage)** en lecture seule/verrouillée et ajoute à la suite la **Phase 2 (Premier Vote & Sélectionneur 3D)**, avec un **onglet Bilan unique** donnant accès aux deux bilans séparés.
 
 ---
 
-## 🎯 Fonctionnement de l'application
+## Configuration des phases (`workflow`)
 
-Le parcours utilisateur est conçu pour être fluide, rapide et optimisé sur smartphone comme sur ordinateur.
+Toute la bascule entre phases et le verrouillage sont pilotés dans `config/survey-config.json` sous la clé `workflow` (lue à chaud par le serveur, sans recompiler) :
 
-### 1. Connexion simplifiée
-- Chaque camarade s'identifie avec sa **Buque** et sa **Fam'ss**.
-- Aucun mot de passe complexe requis : la session est sauvegardée localement sur le navigateur et synchronisée en direct avec le serveur.
-
-### 2. Le parcours en 4 étapes
-* **Étape 1 : Questionnaire préliminaire**
-  - Évaluation de la connaissance sur les clés d'Ex, symbolique, échéances souhaitées et éléments identitaires de la promotion.
-* **Étape 2 : Galerie d'inspirations (Swipe de cartes)**
-  - Découverte visuelle des clés d'Ex historiques des promotions précédentes.
-  - Interaction par glissement tactile (swipe) ou boutons :
-    - 💚 **J'aime** (swipe droite)
-    - 🤍 **Écarter** (swipe gauche)
-    - ⭐ **Coup de cœur** (swipe haut avec annotation facultative du détail marquant)
-  - Sélection initiale équilibrée de **30 clés**, avec possibilité de continuer pour évaluer l'intégralité des clés restantes.
-  - L'ordre de présentation des clés est aléatoire et mémorisé de manière déterministe pour chaque utilisateur.
-* **Étape 3 : Questions secondaires**
-  - Questions posées après la découverte visuelle : styles préférés, dimensions et symbolique, matériaux (bois, métal, bimatériau), mécanismes ou innovations souhaitées, et boîte à idées libre.
-* **Étape 4 : Bilan & Tendances collectives**
-  - Suivi en temps réel du taux de participation de la promotion (sur l'objectif de 163 camarades).
-  - Podiums des inspirations les plus plébiscitées et répartition des votes.
-  - Synthèse statistique des réponses aux questions.
-  - Possibilité de modifier ses votes et réponses à tout moment.
-  - Export brut de toutes les réponses au format JSON pour l'équipe de conception.
-
----
-
-## 🛠 Architecture technique
-
-- **Frontend** :
-  - [React 19](https://react.dev/) avec [TypeScript](https://www.typescriptlang.org/)
-  - [Vite](https://vitejs.dev/) (bundler ultra-rapide)
-  - [Tailwind CSS v4](https://tailwindcss.com/) pour les styles
-  - [Motion](https://motion.dev/) pour les animations de swipe et transitions fluides
-  - [Lucide React](https://lucide.dev/) pour les icônes
-- **Backend** :
-  - [Node.js](https://nodejs.org/) & [Express](https://expressjs.com/)
-  - Compilé en bundle autonome CommonJS (`dist/server.cjs`) via `esbuild`
-- **Stockage des données** :
-  - **100 % autonome et sans base de données externe** : chaque réponse individuelle est enregistrée sous forme de fichier JSON dans le répertoire `data/responses/`.
-  - La configuration des questions et la liste des photos sont définies dans `config/survey-config.json`.
-
----
-
-## 📁 Structure des dossiers
-
-```text
-cle-dex-225/
-├── config/
-│   └── survey-config.json     # Configuration des questions, photos et paramètres
-├── data/
-│   └── responses/             # Fichiers JSON individuels des votes et réponses
-├── public/
-│   ├── photos/                # Photos des clés d'Ex historiques
-│   └── icon.svg
-├── src/
-│   ├── components/            # Composants React (Header, Swipe, Survey, Stats...)
-│   ├── types.ts               # Définitions TypeScript
-│   ├── App.tsx                # Composant racine et gestion de l'état
-│   └── main.tsx               # Point d'entrée React
-├── server.ts                  # Serveur backend Express et API REST
-├── package.json               # Dépendances et scripts npm
-└── README.md
+```json
+"workflow": {
+  "activePhase": "phase2",
+  "phases": {
+    "phase1": {
+      "label": "Phase 1 — Sondage initial",
+      "enabled": true,
+      "locked": true
+    },
+    "phase2": {
+      "label": "Phase 2 — Premier Vote",
+      "enabled": true,
+      "locked": false
+    }
+  },
+  "defaultBilan": "phase2"
+}
 ```
 
+### Paramètres disponibles
+- **`activePhase`** (`"phase1" | "phase2" | "bilan"`) : phase vers laquelle l'utilisateur est automatiquement dirigé à la connexion.
+- **`phases.phase1.enabled` / `locked`** :
+  - `enabled: true` affiche les 3 étapes de la Phase 1 dans la barre du haut (`1. Sondage`, `2. Inspirations`, `3. Questions`).
+  - `locked: true` grise et bloque la modification (côté interface et API `POST /api/response` / `POST /api/config`).
+- **`phases.phase2.enabled` / `locked`** :
+  - `enabled: true` affiche les 2 nouvelles étapes (`4. Propositions`, `5. 3D`).
+  - `locked: true` clôture le vote Phase 2 et passe le bilan Phase 2 en lecture seule.
+- **`defaultBilan`** (`"phase1" | "phase2"`) : bilan affiché par défaut lorsqu'on clique sur l'onglet unique **Bilan**.
+
+### Surcharge rapide par variables d'environnement (optionnel sur le serveur)
+Pour modifier les verrous ou la phase active sur le serveur **sans toucher à `config/survey-config.json`** (et éviter tout conflit Git lors d'un `git pull` ultérieur) :
+- `WORKFLOW_ACTIVE_PHASE=phase2` (ou `phase1` ou `bilan`)
+- `PHASE1_LOCKED=true` (ou `false`)
+- `PHASE2_LOCKED=false` (ou `true`)
+
 ---
 
-## 💻 Prérequis
+## Démarche de mise à jour sur GitHub et sur le serveur (sans perte de données)
 
-- **Node.js** : version 20.x ou 22.x LTS recommandée ([télécharger Node.js](https://nodejs.org/)).
-- **npm** (installé d'office avec Node.js).
-- Un terminal (Linux, macOS, ou PowerShell sous Windows).
+### Précautions importantes
+1. **Ne jamais versionner `data/responses/*.json`** : `.gitignore` exclut `data/responses/*.json`, `node_modules/` et `dist/`. Vérifier avant tout `git push` que `data/responses/` ne contient aucun `.json` (uniquement `.gitkeep`).
+2. **Sauvegarde serveur avant `git pull`** : copier `data/responses/` dans un dossier de sauvegarde hors dépôt avant toute opération.
+3. **Gestion de `bun.lock` / `package-lock.json` et modifications locales sur le serveur** : l'ancien dépôt contenait `bun.lock`. Si `git status` sur le serveur montre des fichiers modifiés localement (ex. `config/survey-config.json` modifié manuellement en prod), les sauvegarder avant de faire `git pull`.
+4. **Innocuité des données existantes** : chaque fichier `<buque>_famss<famss>.json` déjà présent dans `data/responses/` sur le serveur est lu tel quel pour le Bilan Phase 1 et enrichi sur place lors du vote Phase 2 (`voteSwipes`, `voteSuperlikeNotes`, `builds`, `voteSubmittedAt`, `voteUpdatedAt`), sans jamais écraser `answers`, `swipes`, `superlikeNotes`, `submittedAt` ni `updatedAt`.
 
----
+### Étape 1 — Préparer et pousser depuis ton poste (vers `main` ou une branche dédiée)
 
-## 🚀 Installation & Démarrage rapide
+> Note Windows / Google Drive (`G:\`) : exécuter Git depuis un dossier local sur `C:\` (ex. `C:\dev\Cl-d-Ex-CL225`) pour éviter les lenteurs ou verrous de synchronisation Google Drive.
 
-### 1. Cloner ou décompresser le projet
 ```bash
-cd cle-dex-225
+# Cloner le dépôt existant dans un dossier local sain
+git clone https://github.com/Heorty/Cl-d-Ex-CL225.git C:\dev\Cl-d-Ex-CL225
+cd C:\dev\Cl-d-Ex-CL225
+
+# Copier le contenu de Clé d'EX_Complet (SAUF node_modules, dist et data/responses/*.json)
+# Puis vérifier qu'aucun fichier de réponses n'est indexé :
+git status
+# (Aucune entrée data/responses/*.json ne doit apparaître !)
+
+git add -A
+git commit -m "feat: ajout Phase 2 (Premier Vote + 3D) avec Phase 1 verrouillée et workflow configurable"
+git push origin main
 ```
 
-### 2. Installer les dépendances
+### Étape 2 — Mettre à jour le serveur de production
+
+```bash
+# 1. Aller dans le dossier du projet sur le serveur
+cd /chemin/vers/Cl-d-Ex-CL225
+
+# 2. Sauvegarder les réponses Phase 1 existantes HORS du dossier git
+mkdir -p ~/backups_cle_dex
+cp -r data/responses ~/backups_cle_dex/responses_$(date +%Y%m%d_%H%M%S)
+
+# 3. Vérifier l'état Git (s'assurer qu'aucun conflit ne bloque)
+git status
+
+# 4. Récupérer la mise à jour depuis GitHub
+git pull origin main
+
+# 5. Installer les nouvelles dépendances (inclut three pour la prévisualisation 3D)
+npm install
+# (ou si tu utilises bun : bun install)
+
+# 6. Compiler le frontend et le serveur
+npm run build
+
+# 7. Redémarrer le serveur (ex. PM2)
+NODE_ENV=production pm2 restart cle-dex-225 --update-env
+# (ou si lancement via systemd / docker, relancer le service / rebuild l'image en conservant le volume ./data)
+
+# 8. Vérifier que le serveur répond et que les réponses sont toujours là
+curl http://localhost:3000/api/health
+ls -la data/responses/ | head
+```
+
+---
+
+## Développement & Tests locaux
+
 ```bash
 npm install
-```
-
-### 3. Lancer en mode développement
-```bash
-npm run dev
-```
-L'application démarre et est accessible sur [http://localhost:3000](http://localhost:3000).
-
----
-
-## 🌐 Déploiement sur serveur personnel (Auto-hébergement)
-
-Pour déployer l'application sur un serveur domestique (Raspberry Pi, mini-PC, serveur Ubuntu/Debian, NAS) :
-
-### Option A : Node.js avec PM2 (Recommandé)
-
-#### 1. Compiler l'application pour la production
-```bash
-npm run build
-```
-Cette commande génère :
-- Le frontend optimisé dans le dossier `dist/`.
-- Le backend compilé et minifié dans `dist/server.cjs`.
-
-#### 2. Installer le gestionnaire de processus PM2
-PM2 permet de faire tourner l'application en arrière-plan et de la relancer automatiquement en cas de redémarrage du serveur :
-```bash
-sudo npm install -g pm2
-```
-
-#### 3. Démarrer le service
-```bash
-# Lancement en production sur le port 3000 (ou PORT=8080)
-NODE_ENV=production pm2 start "node dist/server.cjs" --name "cle-dex-225"
-
-# Enregistrer pour un redémarrage automatique au boot
-pm2 startup
-pm2 save
-```
-
-Pour consulter l'état ou les logs du serveur :
-```bash
-pm2 status
-pm2 logs cle-dex-225
+npm run lint     # Vérification TypeScript
+npm run dev      # Développement (http://localhost:3000)
+npm run build    # Build production (dist/ + dist/server.cjs)
+NODE_ENV=production npm start
 ```
 
 ---
 
-### Option B : Conteneur Docker
+## Structure des dossiers dynamiques
 
-Si tu préfères utiliser Docker (idéal pour un NAS Synology, Unraid ou serveur conteneurisé) :
-
-#### 1. Créer le `Dockerfile`
-Crée un fichier nommé `Dockerfile` à la racine :
-```dockerfile
-FROM node:22-alpine AS builder
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
-
-FROM node:22-alpine
-WORKDIR /app
-ENV NODE_ENV=production
-ENV PORT=3000
-COPY package*.json ./
-RUN npm ci --omit=dev
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/config ./config
-COPY --from=builder /app/public ./public
-EXPOSE 3000
-CMD ["node", "dist/server.cjs"]
-```
-
-#### 2. Construire et lancer le conteneur
-Pense à monter le dossier `data/` en volume externe pour conserver les réponses des utilisateurs :
-```bash
-docker build -t cle-dex-225 .
-
-docker run -d \
-  --name cle-dex-225 \
-  --restart unless-stopped \
-  -p 3000:3000 \
-  -v $(pwd)/data:/app/data \
-  cle-dex-225
-```
-
----
-
-### 🌍 Accès distant (Rendre le site accessible à la promotion)
-
-Pour que tes camarades puissent voter depuis leur téléphone en 4G ou depuis l'extérieur :
-
-#### Solution recommandée : Cloudflare Tunnel (Gratuit & Sécurisé)
-- **Aucune ouverture de port** nécessaire sur ta box Internet.
-- Masque ton adresse IP publique personnelle.
-- Fournit un certificat **HTTPS valide** immédiatement.
-1. Crée un compte sur [Cloudflare](https://dash.cloudflare.com/) avec un nom de domaine.
-2. Rends-toi dans **Zero Trust > Networks > Tunnels**.
-3. Crée un tunnel et installe l'agent `cloudflared` sur ton serveur en suivant les instructions affichées.
-4. Route le trafic vers `http://localhost:3000`.
-
-#### Solution classique : Nginx / Caddy + Redirection de box
-1. Installe un reverse proxy comme Nginx ou Caddy pour rediriger le trafic entrant vers le port `3000`.
-2. Configure ta box Internet (Livebox, Freebox, etc.) pour rediriger les ports **80** et **443** vers l'IP locale de ton serveur.
-3. Configure un nom de domaine ou un DNS dynamique (DuckDNS, No-IP) et génère un certificat SSL via Let's Encrypt :
-   ```bash
-   sudo certbot --nginx -d ton-domaine.fr
-   ```
-
----
-
-## ⚙️ Personnalisation & Administration
-
-### Modifier les questions et photos
-Toute la structure du sondage est centralisée dans `config/survey-config.json` :
-- **Questions** : modification des intitulés, options, choix uniques ou multiples, limites de sélections.
-- **Photos** : ajout d'identifiants, titres, catégories de promotion et chemins vers les images dans `public/photos/`.
-- **Taille du lot de swipe** : `swipeBatchSize` (par défaut 30 clés avant de proposer les questions finales ou la suite).
-
-### Exportation des résultats
-Depuis l'onglet **Bilan & Tendances** (Étape 4) ou directement via l'API :
-```
-GET /api/export-responses
-```
-Cet endpoint télécharge un fichier `reponses_cle_dex_225.json` réunissant l'ensemble des réponses individuelles, notes de coups de cœur et statistiques d'approbation.
-
----
-
-## 💾 Sauvegarde des données
-
-Les réponses des votants sont écrites dans :
-```text
-data/responses/<buque>_<famss>.json
-```
-Il est fortement recommandé de planifier une sauvegarde régulière de ce dossier `data/` (par exemple avec `rsync`, une tâche `cron` ou un outil de backup) pour sécuriser les contributions de la promotion.
+- `config/survey-config.json` : configuration des phases (`workflow`), questions et paramètres
+- `public/photos/` : photos historiques de la Phase 1
+- `propositions/` : images des propositions Phase 2 (Tinder)
+- `selectionneur/anneau/`, `selectionneur/tige/`, `selectionneur/panneton/` : pièces 3D (`.glb`, `.gltf`, `.obj`, `.stl`)
+- `textures/` : essences de bois pour le sélectionneur 3D
+- `data/responses/` : fichiers JSON individuels des camarades (ignorés par Git, conservés entre mises à jour)
