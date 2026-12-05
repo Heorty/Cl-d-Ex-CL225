@@ -17,6 +17,7 @@ const TEXTURES_DIR = path.join(ROOT_DIR, "textures");
 const DATA_DIR = path.join(ROOT_DIR, "data");
 const RESPONSES_DIR = path.join(DATA_DIR, "responses");
 const CONFIG_FILE = path.join(ROOT_DIR, "config", "survey-config.json");
+const WORKFLOW_OVERRIDES_FILE = path.join(DATA_DIR, "workflow-overrides.json");
 
 const PART_CATEGORIES = ["anneau", "tige", "panneton"] as const;
 type PartCategory = (typeof PART_CATEGORIES)[number];
@@ -318,6 +319,18 @@ function getTargetAudience(): number {
   return typeof target === "number" && target > 0 ? target : DEFAULT_PROMO_TARGET;
 }
 
+type LockableStepId =
+  | "survey"
+  | "swipe"
+  | "post_swipe_survey"
+  | "tinder"
+  | "selector"
+  | "post_3d_survey";
+
+const PHASE1_STEPS: LockableStepId[] = ["survey", "swipe", "post_swipe_survey"];
+const PHASE2_STEPS: LockableStepId[] = ["tinder", "selector", "post_3d_survey"];
+const ALL_LOCKABLE_STEPS: LockableStepId[] = [...PHASE1_STEPS, ...PHASE2_STEPS];
+
 interface PhaseWorkflowConfig {
   label: string;
   enabled: boolean;
@@ -331,6 +344,8 @@ interface WorkflowConfig {
     phase2: PhaseWorkflowConfig;
   };
   defaultBilan: "phase1" | "phase2";
+  stepLocks: Record<LockableStepId, boolean>;
+  guestModeEnabled: boolean;
 }
 
 function parseBoolEnv(val: string | undefined, fallback: boolean): boolean {
@@ -341,47 +356,169 @@ function parseBoolEnv(val: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
+function readWorkflowOverrides(): Partial<WorkflowConfig> | null {
+  try {
+    if (!fs.existsSync(WORKFLOW_OVERRIDES_FILE)) return null;
+    const raw = fs.readFileSync(WORKFLOW_OVERRIDES_FILE, "utf-8").trim();
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown) {
+  const payload = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, payload, "utf-8");
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    fs.writeFileSync(filePath, payload, "utf-8");
+  }
+}
+
+function isStepLockedServer(wf: WorkflowConfig, step: LockableStepId): boolean {
+  if (PHASE1_STEPS.includes(step)) {
+    return Boolean(wf.phases.phase1.locked || wf.stepLocks?.[step]);
+  }
+  return Boolean(wf.phases.phase2.locked || wf.stepLocks?.[step]);
+}
+
 function getWorkflowConfig(): WorkflowConfig {
   const cfg = readSurveyConfigRaw();
   const raw = cfg?.workflow || {};
+  const overrides = readWorkflowOverrides();
 
   const p1Raw = raw.phases?.phase1 || {};
   const p2Raw = raw.phases?.phase2 || {};
+  const ovP1 = overrides?.phases?.phase1;
+  const ovP2 = overrides?.phases?.phase2;
 
-  const p1Locked = parseBoolEnv(
+  const baseP1Locked = parseBoolEnv(
     process.env.PHASE1_LOCKED,
     typeof p1Raw.locked === "boolean" ? p1Raw.locked : true
   );
-  const p2Locked = parseBoolEnv(
+  const baseP2Locked = parseBoolEnv(
     process.env.PHASE2_LOCKED,
     typeof p2Raw.locked === "boolean" ? p2Raw.locked : false
   );
 
-  const rawActive = (process.env.WORKFLOW_ACTIVE_PHASE || raw.activePhase || "phase2").trim();
+  const p1LockedInit = typeof ovP1?.locked === "boolean" ? ovP1.locked : baseP1Locked;
+  const p2LockedInit = typeof ovP2?.locked === "boolean" ? ovP2.locked : baseP2Locked;
+
+  const ovLocks: Partial<Record<LockableStepId, boolean>> = overrides?.stepLocks || {};
+  const cfgLocks: Partial<Record<LockableStepId, boolean>> = raw.stepLocks || {};
+
+  const stepLocks: Record<LockableStepId, boolean> = {
+    survey:
+      typeof ovLocks.survey === "boolean"
+        ? ovLocks.survey
+        : typeof cfgLocks.survey === "boolean"
+          ? cfgLocks.survey
+          : p1LockedInit,
+    swipe:
+      typeof ovLocks.swipe === "boolean"
+        ? ovLocks.swipe
+        : typeof cfgLocks.swipe === "boolean"
+          ? cfgLocks.swipe
+          : p1LockedInit,
+    post_swipe_survey:
+      typeof ovLocks.post_swipe_survey === "boolean"
+        ? ovLocks.post_swipe_survey
+        : typeof cfgLocks.post_swipe_survey === "boolean"
+          ? cfgLocks.post_swipe_survey
+          : p1LockedInit,
+    tinder:
+      typeof ovLocks.tinder === "boolean"
+        ? ovLocks.tinder
+        : typeof cfgLocks.tinder === "boolean"
+          ? cfgLocks.tinder
+          : p2LockedInit,
+    selector:
+      typeof ovLocks.selector === "boolean"
+        ? ovLocks.selector
+        : typeof cfgLocks.selector === "boolean"
+          ? cfgLocks.selector
+          : p2LockedInit,
+    post_3d_survey:
+      typeof ovLocks.post_3d_survey === "boolean"
+        ? ovLocks.post_3d_survey
+        : typeof cfgLocks.post_3d_survey === "boolean"
+          ? cfgLocks.post_3d_survey
+          : p2LockedInit,
+  };
+
+  // Keep phase.locked consistent with stepLocks when overrides exist
+  const p1Locked =
+    overrides && (ovLocks.survey !== undefined || ovLocks.swipe !== undefined || ovLocks.post_swipe_survey !== undefined)
+      ? stepLocks.survey && stepLocks.swipe && stepLocks.post_swipe_survey
+      : p1LockedInit;
+
+  const p2Locked =
+    overrides && (ovLocks.tinder !== undefined || ovLocks.selector !== undefined || ovLocks.post_3d_survey !== undefined)
+      ? stepLocks.tinder && stepLocks.selector && stepLocks.post_3d_survey
+      : p2LockedInit;
+
+  const rawActive = String(
+    overrides?.activePhase || process.env.WORKFLOW_ACTIVE_PHASE || raw.activePhase || "phase2"
+  ).trim();
   const activePhase: "phase1" | "phase2" | "bilan" =
     rawActive === "phase1" || rawActive === "phase2" || rawActive === "bilan"
       ? rawActive
       : "phase2";
 
-  const rawBilan = raw.defaultBilan === "phase1" || raw.defaultBilan === "phase2"
-    ? raw.defaultBilan
-    : "phase2";
+  const candidateBilan = overrides?.defaultBilan || raw.defaultBilan;
+  const rawBilan: "phase1" | "phase2" =
+    candidateBilan === "phase1" || candidateBilan === "phase2" ? candidateBilan : "phase2";
+
+  const guestModeEnabled =
+    typeof overrides?.guestModeEnabled === "boolean"
+      ? overrides.guestModeEnabled
+      : parseBoolEnv(process.env.GUEST_MODE_ENABLED, Boolean(raw.guestModeEnabled));
 
   return {
     activePhase,
     phases: {
       phase1: {
-        label: typeof p1Raw.label === "string" && p1Raw.label ? p1Raw.label : "Phase 1 — Sondage initial",
-        enabled: typeof p1Raw.enabled === "boolean" ? p1Raw.enabled : true,
+        label:
+          typeof ovP1?.label === "string" && ovP1.label
+            ? ovP1.label
+            : typeof p1Raw.label === "string" && p1Raw.label
+              ? p1Raw.label
+              : "Phase 1 — Sondage initial",
+        enabled:
+          typeof ovP1?.enabled === "boolean"
+            ? ovP1.enabled
+            : typeof p1Raw.enabled === "boolean"
+              ? p1Raw.enabled
+              : true,
         locked: p1Locked,
       },
       phase2: {
-        label: typeof p2Raw.label === "string" && p2Raw.label ? p2Raw.label : "Phase 2 — Premier Vote",
-        enabled: typeof p2Raw.enabled === "boolean" ? p2Raw.enabled : true,
+        label:
+          typeof ovP2?.label === "string" && ovP2.label
+            ? ovP2.label
+            : typeof p2Raw.label === "string" && p2Raw.label
+              ? p2Raw.label
+              : "Phase 2 — Premier Vote",
+        enabled:
+          typeof ovP2?.enabled === "boolean"
+            ? ovP2.enabled
+            : typeof p2Raw.enabled === "boolean"
+              ? p2Raw.enabled
+              : true,
         locked: p2Locked,
       },
     },
     defaultBilan: rawBilan,
+    stepLocks,
+    guestModeEnabled,
   };
 }
 
@@ -660,6 +797,10 @@ function isSameUserIdentity(
   if (sA.length >= 2 && sB.length >= 2 && sA === sB) return true;
 
   return false;
+}
+
+function isAdminIdentity(buque: string, famss: string): boolean {
+  return isSameUserIdentity(buque, famss, "Echo", "151");
 }
 
 function findExistingResponseFile(
@@ -981,7 +1122,7 @@ async function startServer() {
     return res.json({ found: false, data: null });
   });
 
-  // 5. Save response — dynamically enforces Phase 1 and Phase 2 locks from workflow config
+  // 5. Save response — dynamically enforces per-step & phase locks from workflow config
   app.post("/api/response", (req, res) => {
     const {
       buque,
@@ -999,29 +1140,52 @@ async function startServer() {
       return res.status(400).json({ error: "La buque et la fam'ss sont requises" });
     }
 
+    if (
+      req.body?.isGuest === true ||
+      isSameUserIdentity(String(buque), String(famss), "Invite", "Demo")
+    ) {
+      return res.json({
+        success: true,
+        ok: true,
+        guest: true,
+        message: "Mode invité : réponse non enregistrée dans les statistiques.",
+      });
+    }
+
     const workflow = getWorkflowConfig();
-    const p1Locked = workflow.phases.phase1.locked;
-    const p2Locked = workflow.phases.phase2.locked;
+    const surveyLocked = isStepLockedServer(workflow, "survey");
+    const swipeLocked = isStepLockedServer(workflow, "swipe");
+    const postSwipeLocked = isStepLockedServer(workflow, "post_swipe_survey");
+    const tinderLocked = isStepLockedServer(workflow, "tinder");
+    const selectorLocked = isStepLockedServer(workflow, "selector");
+    const post3dLocked = isStepLockedServer(workflow, "post_3d_survey");
 
-    const hasP1Payload =
-      answers !== undefined || swipes !== undefined || superlikeNotes !== undefined;
-    const hasP2Payload =
-      voteSwipes !== undefined ||
-      voteSuperlikeNotes !== undefined ||
-      builds !== undefined ||
-      voteAnswers !== undefined;
+    const hasP1Answers = answers !== undefined;
+    const hasP1Swipes = swipes !== undefined || superlikeNotes !== undefined;
+    const hasP1Payload = hasP1Answers || hasP1Swipes;
 
-    const canWriteP1 = hasP1Payload && !p1Locked;
-    const canWriteP2 = hasP2Payload && !p2Locked;
+    const hasP2Tinder = voteSwipes !== undefined || voteSuperlikeNotes !== undefined;
+    const hasP2Selector = builds !== undefined;
+    const hasP2Post3d = voteAnswers !== undefined;
+    const hasP2Payload = hasP2Tinder || hasP2Selector || hasP2Post3d;
 
-    if (p1Locked && p2Locked) {
+    const canWriteP1Answers = hasP1Answers && (!surveyLocked || !postSwipeLocked);
+    const canWriteP1Swipes = hasP1Swipes && !swipeLocked;
+    const canWriteP1 = canWriteP1Answers || canWriteP1Swipes;
+
+    const canWriteP2Tinder = hasP2Tinder && !tinderLocked;
+    const canWriteP2Selector = hasP2Selector && !selectorLocked;
+    const canWriteP2Post3d = hasP2Post3d && !post3dLocked;
+    const canWriteP2 = canWriteP2Tinder || canWriteP2Selector || canWriteP2Post3d;
+
+    if ((hasP1Payload || hasP2Payload) && !canWriteP1 && !canWriteP2) {
+      if (hasP1Payload && !hasP2Payload) {
+        return res.status(403).json({ error: "La phase 1 est verrouillée" });
+      }
+      if (hasP2Payload && !hasP1Payload) {
+        return res.status(403).json({ error: "Cette partie du vote est verrouillée" });
+      }
       return res.status(403).json({ error: "Toutes les phases sont verrouillées" });
-    }
-    if (hasP1Payload && p1Locked && !canWriteP2) {
-      return res.status(403).json({ error: "La phase 1 est verrouillée" });
-    }
-    if (hasP2Payload && p2Locked && !canWriteP1) {
-      return res.status(403).json({ error: "La phase 2 est verrouillée" });
     }
 
     const existing = findExistingResponseFile(String(buque), String(famss));
@@ -1045,41 +1209,51 @@ async function startServer() {
     record.buque = record.buque || String(buque).trim();
     record.famss = record.famss || String(famss).trim();
 
-    // Update Phase 1 ONLY if unlocked and provided
+    // Update Phase 1 per unlocked step
     if (canWriteP1) {
-      if (answers !== undefined) record.answers = answers;
-      if (swipes !== undefined) record.swipes = swipes;
-      if (superlikeNotes !== undefined) record.superlikeNotes = superlikeNotes;
+      if (canWriteP1Answers && answers && typeof answers === "object") {
+        if (!surveyLocked && !postSwipeLocked) {
+          record.answers = answers;
+        } else {
+          const prevAnswers =
+            record.answers && typeof record.answers === "object" ? { ...record.answers } : {};
+          for (const [k, v] of Object.entries(answers)) {
+            const isPostKey = k.startsWith("post_");
+            if (isPostKey && !postSwipeLocked) {
+              prevAnswers[k] = v;
+            } else if (!isPostKey && !surveyLocked) {
+              prevAnswers[k] = v;
+            }
+          }
+          record.answers = prevAnswers;
+        }
+      }
+      if (canWriteP1Swipes) {
+        if (swipes !== undefined) record.swipes = swipes;
+        if (superlikeNotes !== undefined) record.superlikeNotes = superlikeNotes;
+      }
       record.submittedAt = record.submittedAt || now;
       record.updatedAt = now;
     }
 
-    // Update Phase 2 ONLY if unlocked and provided
+    // Update Phase 2 per unlocked step (preserving locked parts on disk)
     if (canWriteP2) {
-      if (voteSwipes !== undefined) record.voteSwipes = voteSwipes;
-      if (voteSuperlikeNotes !== undefined) record.voteSuperlikeNotes = voteSuperlikeNotes;
-      if (builds !== undefined) {
+      if (canWriteP2Tinder) {
+        if (voteSwipes !== undefined) record.voteSwipes = voteSwipes;
+        if (voteSuperlikeNotes !== undefined) record.voteSuperlikeNotes = voteSuperlikeNotes;
+      }
+      if (canWriteP2Selector && builds !== undefined) {
         record.builds = Array.isArray(builds) ? builds.slice(0, MAX_BUILDS_PER_USER) : [];
       }
-      if (voteAnswers !== undefined) record.voteAnswers = voteAnswers;
+      if (canWriteP2Post3d && voteAnswers !== undefined) {
+        record.voteAnswers = voteAnswers;
+      }
       record.voteSubmittedAt = record.voteSubmittedAt || now;
       record.voteUpdatedAt = now;
     }
 
     try {
-      const payload = JSON.stringify(record, null, 2);
-      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-      try {
-        fs.writeFileSync(tmpPath, payload, "utf-8");
-        fs.renameSync(tmpPath, filePath);
-      } catch {
-        try {
-          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-        } catch {
-          // ignore cleanup failure
-        }
-        fs.writeFileSync(filePath, payload, "utf-8");
-      }
+      writeJsonAtomic(filePath, record);
       return res.json({
         success: true,
         ok: true,
@@ -1089,6 +1263,112 @@ async function startServer() {
     } catch (err) {
       console.error("Erreur écriture réponse:", err);
       return res.status(500).json({ error: "Erreur lors de la sauvegarde du fichier" });
+    }
+  });
+
+  // 5b. Admin endpoint (Echo 151 only) — live lock/unlock of phases & individual steps
+  app.post("/api/admin/workflow", (req, res) => {
+    const { buque, famss, workflow: incomingWorkflow, reset } = req.body || {};
+    if (!isAdminIdentity(String(buque || ""), String(famss || ""))) {
+      return res
+        .status(403)
+        .json({ error: "Accès réservé à l'administrateur (Echo 151)" });
+    }
+
+    try {
+      if (reset === true) {
+        if (fs.existsSync(WORKFLOW_OVERRIDES_FILE)) {
+          fs.unlinkSync(WORKFLOW_OVERRIDES_FILE);
+        }
+        return res.json({ success: true, workflow: getWorkflowConfig() });
+      }
+
+      const current = getWorkflowConfig();
+      const raw = incomingWorkflow && typeof incomingWorkflow === "object" ? incomingWorkflow : {};
+
+      const activePhase: "phase1" | "phase2" | "bilan" =
+        raw.activePhase === "phase1" || raw.activePhase === "phase2" || raw.activePhase === "bilan"
+          ? raw.activePhase
+          : current.activePhase;
+
+      const defaultBilan: "phase1" | "phase2" =
+        raw.defaultBilan === "phase1" || raw.defaultBilan === "phase2"
+          ? raw.defaultBilan
+          : current.defaultBilan;
+
+      const nextStepLocks: Record<LockableStepId, boolean> = { ...current.stepLocks };
+      if (raw.stepLocks && typeof raw.stepLocks === "object") {
+        for (const stepId of ALL_LOCKABLE_STEPS) {
+          if (typeof raw.stepLocks[stepId] === "boolean") {
+            nextStepLocks[stepId] = raw.stepLocks[stepId];
+          }
+        }
+      }
+
+      const rawP1 = raw.phases?.phase1;
+      const rawP2 = raw.phases?.phase2;
+
+      // If caller updated stepLocks, keep phase.locked true iff all steps of that phase are locked
+      const p1Locked =
+        raw.stepLocks !== undefined
+          ? PHASE1_STEPS.every((s) => nextStepLocks[s])
+          : typeof rawP1?.locked === "boolean"
+            ? rawP1.locked
+            : current.phases.phase1.locked;
+
+      const p2Locked =
+        raw.stepLocks !== undefined
+          ? PHASE2_STEPS.every((s) => nextStepLocks[s])
+          : typeof rawP2?.locked === "boolean"
+            ? rawP2.locked
+            : current.phases.phase2.locked;
+
+      if (raw.stepLocks === undefined && typeof rawP1?.locked === "boolean") {
+        for (const s of PHASE1_STEPS) nextStepLocks[s] = rawP1.locked;
+      }
+      if (raw.stepLocks === undefined && typeof rawP2?.locked === "boolean") {
+        for (const s of PHASE2_STEPS) nextStepLocks[s] = rawP2.locked;
+      }
+
+      const nextOverrides: WorkflowConfig = {
+        activePhase,
+        phases: {
+          phase1: {
+            label:
+              typeof rawP1?.label === "string" && rawP1.label
+                ? rawP1.label
+                : current.phases.phase1.label,
+            enabled:
+              typeof rawP1?.enabled === "boolean"
+                ? rawP1.enabled
+                : current.phases.phase1.enabled,
+            locked: p1Locked,
+          },
+          phase2: {
+            label:
+              typeof rawP2?.label === "string" && rawP2.label
+                ? rawP2.label
+                : current.phases.phase2.label,
+            enabled:
+              typeof rawP2?.enabled === "boolean"
+                ? rawP2.enabled
+                : current.phases.phase2.enabled,
+            locked: p2Locked,
+          },
+        },
+        defaultBilan,
+        stepLocks: nextStepLocks,
+        guestModeEnabled:
+          typeof raw.guestModeEnabled === "boolean"
+            ? raw.guestModeEnabled
+            : current.guestModeEnabled,
+      };
+
+      writeJsonAtomic(WORKFLOW_OVERRIDES_FILE, nextOverrides);
+      return res.json({ success: true, workflow: getWorkflowConfig() });
+    } catch (err) {
+      console.error("Erreur mise à jour workflow admin:", err);
+      return res.status(500).json({ error: "Erreur sauvegarde configuration admin" });
     }
   });
 

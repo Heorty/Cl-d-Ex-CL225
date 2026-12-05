@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { AppStep, SaveStatus, UserAuth, WorkflowConfig } from '../types';
+import { isStepLocked } from '../utils/workflow';
 import {
   LogOut,
   CheckCircle2,
@@ -15,6 +16,8 @@ import {
   WifiOff,
   RefreshCw,
   MessageSquare,
+  Shield,
+  Eye,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -32,6 +35,8 @@ interface HeaderProps {
   saveStatus?: SaveStatus;
   saveError?: string | null;
   onRetrySave?: () => void;
+  isAdmin?: boolean;
+  onOpenAdmin?: () => void;
 }
 
 interface StepItem {
@@ -61,6 +66,8 @@ export const Header: React.FC<HeaderProps> = ({
   saveStatus = 'idle',
   saveError,
   onRetrySave,
+  isAdmin = false,
+  onOpenAdmin,
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -88,7 +95,7 @@ export const Header: React.FC<HeaderProps> = ({
           shortName: 'Sondage',
           icon: FileText,
           isDone: surveyProgress === 100,
-          locked: p1.locked,
+          locked: isStepLocked(workflow, 'survey'),
           phaseLabel: p1.label,
         },
         {
@@ -99,7 +106,7 @@ export const Header: React.FC<HeaderProps> = ({
           shortName: 'Inspirations',
           icon: Layers,
           isDone: swipeProgress === 100,
-          locked: p1.locked,
+          locked: isStepLocked(workflow, 'swipe'),
           phaseLabel: p1.label,
         },
         {
@@ -110,7 +117,7 @@ export const Header: React.FC<HeaderProps> = ({
           shortName: 'Questions',
           icon: Sparkles,
           isDone: postSwipeProgress === 100,
-          locked: p1.locked,
+          locked: isStepLocked(workflow, 'post_swipe_survey'),
           phaseLabel: p1.label,
         },
       ]
@@ -126,7 +133,7 @@ export const Header: React.FC<HeaderProps> = ({
           shortName: 'Propositions',
           icon: Layers,
           isDone: tinderDone,
-          locked: p2.locked,
+          locked: isStepLocked(workflow, 'tinder'),
           phaseLabel: p2.label,
         },
         {
@@ -137,7 +144,7 @@ export const Header: React.FC<HeaderProps> = ({
           shortName: '3D',
           icon: Box,
           isDone: buildsCount > 0,
-          locked: p2.locked,
+          locked: isStepLocked(workflow, 'selector'),
           phaseLabel: p2.label,
         },
         {
@@ -148,11 +155,16 @@ export const Header: React.FC<HeaderProps> = ({
           shortName: 'Avis',
           icon: MessageSquare,
           isDone: post3dProgress === 100,
-          locked: p2.locked,
+          locked: isStepLocked(workflow, 'post_3d_survey'),
           phaseLabel: p2.label,
         },
       ]
     : [];
+
+  const p1AllLocked = phase1Steps.length > 0 && phase1Steps.every((s) => s.locked);
+  const p1AnyLocked = phase1Steps.some((s) => s.locked);
+  const p2AllLocked = phase2Steps.length > 0 && phase2Steps.every((s) => s.locked);
+  const p2AnyLocked = phase2Steps.some((s) => s.locked);
 
   const isBilanActive = activeStep === 'stats_vote' || activeStep === 'stats_survey';
   const defaultBilanStep: AppStep =
@@ -295,12 +307,14 @@ export const Header: React.FC<HeaderProps> = ({
                       <span>{p1.label}</span>
                       <span
                         className={`text-[9px] px-1.5 py-0.5 rounded border ${
-                          p1.locked
+                          p1AllLocked
                             ? 'bg-stone-800 text-stone-400 border-stone-700'
-                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : p1AnyLocked
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                         }`}
                       >
-                        {p1.locked ? 'Verrouillée' : 'En cours'}
+                        {p1AllLocked ? 'Verrouillée' : p1AnyLocked ? 'Partielle' : 'En cours'}
                       </span>
                     </div>
                     <div className="space-y-0.5 mt-1">
@@ -352,12 +366,14 @@ export const Header: React.FC<HeaderProps> = ({
                       <span>{p2.label}</span>
                       <span
                         className={`text-[9px] px-1.5 py-0.5 rounded border ${
-                          p2.locked
+                          p2AllLocked
                             ? 'bg-stone-800 text-stone-400 border-stone-700'
-                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : p2AnyLocked
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                         }`}
                       >
-                        {p2.locked ? 'Verrouillée' : 'En cours'}
+                        {p2AllLocked ? 'Verrouillée' : p2AnyLocked ? 'Partielle' : 'En cours'}
                       </span>
                     </div>
                     <div className="space-y-1 mt-0.5">
@@ -458,10 +474,32 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-900/70 border border-stone-800/80 text-xs">
-              <span className="font-semibold text-stone-200 max-w-[100px] truncate">{user.buque}</span>
-              <span className="text-amber-400 font-mono font-bold">{user.famss}</span>
-            </div>
+            {isAdmin && onOpenAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                title="Panneau d'administration (Echo 151)"
+                className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/45 text-amber-300 text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
+
+            {user.isGuest ? (
+              <div
+                title="Mode démonstration — aucun impact statistique"
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-300 text-xs font-semibold"
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Mode Invité</span>
+              </div>
+            ) : (
+              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-stone-900/70 border border-stone-800/80 text-xs">
+                <span className="font-semibold text-stone-200 max-w-[100px] truncate">{user.buque}</span>
+                <span className="text-amber-400 font-mono font-bold">{user.famss}</span>
+              </div>
+            )}
             <button
               type="button"
               onClick={onLogout}

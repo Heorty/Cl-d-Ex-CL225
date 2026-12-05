@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 data/responses/*.json
+data/workflow-overrides.json

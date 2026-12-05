@@ -1,6 +1,7 @@
 export interface UserAuth {
   buque: string;
   famss: string;
+  isGuest?: boolean;
 }
 
 export type SwipeVote = 'like' | 'dislike' | 'superlike';
@@ -10,6 +11,14 @@ export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 export type PhaseId = 'phase1' | 'phase2';
 
 export type WorkflowActivePhase = 'phase1' | 'phase2' | 'bilan';
+
+export type LockableStepId =
+  | 'survey'
+  | 'swipe'
+  | 'post_swipe_survey'
+  | 'tinder'
+  | 'selector'
+  | 'post_3d_survey';
 
 export interface PhaseConfig {
   label: string;
@@ -24,6 +33,8 @@ export interface WorkflowConfig {
     phase2: PhaseConfig;
   };
   defaultBilan: PhaseId;
+  stepLocks?: Partial<Record<LockableStepId, boolean>>;
+  guestModeEnabled?: boolean;
 }
 
 export type AppStep =

@@ -57,6 +57,9 @@ interface StatsSectionProps {
   onNavigate: (step: AppStep) => void;
   onLoadBuildInSelector?: (draft: BuildDraft) => void;
   isLocked?: boolean;
+  tinderLocked?: boolean;
+  selectorLocked?: boolean;
+  post3dLocked?: boolean;
 }
 
 export const StatsSection: React.FC<StatsSectionProps> = ({
@@ -74,7 +77,15 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
   onNavigate,
   onLoadBuildInSelector,
   isLocked = false,
+  tinderLocked: tinderLockedProp,
+  selectorLocked: selectorLockedProp,
+  post3dLocked: post3dLockedProp,
 }) => {
+  const tinderLocked = tinderLockedProp ?? isLocked;
+  const selectorLocked = selectorLockedProp ?? isLocked;
+  const post3dLocked = post3dLockedProp ?? isLocked;
+  const allPhase2Locked = tinderLocked && selectorLocked && post3dLocked;
+  const somePhase2Locked = tinderLocked || selectorLocked || post3dLocked;
   const [heroMode, setHeroMode] = useState<'synthesis' | 'combo'>('synthesis');
   const [inspected3D, setInspected3D] = useState<{
     title: string;
@@ -246,7 +257,10 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
   }).length;
   const hasMissingPost3d = missingPost3dCount > 0;
 
-  const isPhase2Incomplete = remainingProposals > 0 || builds.length === 0 || hasMissingPost3d;
+  const showTinderTodo = !tinderLocked && remainingProposals > 0;
+  const showSelectorTodo = !selectorLocked && builds.length === 0;
+  const showPost3dTodo = !post3dLocked && hasMissingPost3d;
+  const isPhase2Incomplete = showTinderTodo || showSelectorTodo || showPost3dTodo;
 
   const heroResolved = heroData ? resolveViewerProps(heroData.draft) : null;
   const inspectedResolved = inspected3D ? resolveViewerProps(inspected3D.draft) : null;
@@ -298,12 +312,17 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
             <span className="text-[11px] font-mono uppercase tracking-widest text-amber-400 font-semibold">
               Phase 2 • Bilan collectif — Premier Vote
             </span>
-            {isLocked && (
+            {allPhase2Locked ? (
               <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-stone-800 text-amber-300 border border-stone-700 font-bold">
                 <Lock className="w-2.5 h-2.5" />
                 Phase 2 clôturée — Lecture seule
               </span>
-            )}
+            ) : somePhase2Locked ? (
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                <Lock className="w-2.5 h-2.5" />
+                Verrouillage partiel actif
+              </span>
+            ) : null}
           </div>
           <h2 className="text-xl sm:text-2xl font-serif font-bold text-stone-100">
             Tendances du Premier Vote (Promo 225)
@@ -345,21 +364,21 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
         </div>
       </div>
 
-      {/* Discreet completion reminder if Phase 2 steps are not yet completed */}
-      {!isLocked && isPhase2Incomplete && (
+      {/* Discreet completion reminder if unlocked Phase 2 steps are not yet completed */}
+      {isPhase2Incomplete && (
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-200">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
             <div>
               <span className="font-bold">Participation Phase 2 incomplète :</span>{' '}
               {[
-                remainingProposals > 0
+                showTinderTodo
                   ? `${remainingProposals} proposition(s) à évaluer en Tinder`
                   : null,
-                builds.length === 0
+                showSelectorTodo
                   ? 'aucune combinaison 3D enregistrée dans le sélectionneur'
                   : null,
-                hasMissingPost3d
+                showPost3dTodo
                   ? `${missingPost3dCount} question(s) post-3D requise(s) sans réponse`
                   : null,
               ]
@@ -369,7 +388,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {remainingProposals > 0 && (
+            {showTinderTodo && (
               <button
                 type="button"
                 onClick={() => onNavigate('tinder')}
@@ -379,7 +398,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
                 <ArrowRight className="w-3 h-3" />
               </button>
             )}
-            {builds.length === 0 && (
+            {showSelectorTodo && (
               <button
                 type="button"
                 onClick={() => onNavigate('selector')}
@@ -389,7 +408,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
                 <ArrowRight className="w-3 h-3" />
               </button>
             )}
-            {hasMissingPost3d && (
+            {showPost3dTodo && (
               <button
                 type="button"
                 onClick={() => onNavigate('post_3d_survey')}
@@ -611,7 +630,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
                   <Camera className="w-3.5 h-3.5 text-amber-400" />
                   Télécharger PNG
                 </button>
-                {!isLocked && onLoadBuildInSelector && (
+                {!selectorLocked && onLoadBuildInSelector && (
                   <button
                     type="button"
                     onClick={() => onLoadBuildInSelector(heroData.draft)}
@@ -637,7 +656,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
             </h3>
           </div>
 
-          {!isLocked && (
+          {!selectorLocked && (
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -721,7 +740,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
                       <span>Voir en 3D</span>
                     </button>
 
-                    {!isLocked && onLoadBuildInSelector && (
+                    {!selectorLocked && onLoadBuildInSelector && (
                       <button
                         type="button"
                         onClick={() => onLoadBuildInSelector(buildDraft)}
@@ -733,7 +752,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
                       </button>
                     )}
 
-                    {!isLocked && (
+                    {!selectorLocked && (
                       <button
                         type="button"
                         onClick={() => onDeleteBuild(b.id)}
@@ -762,7 +781,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
             <span className="text-stone-500 font-mono">{myDislikes} Écartés</span>
           </div>
 
-          {!isLocked && votedCount > 0 && (
+          {!tinderLocked && votedCount > 0 && (
             <button
               type="button"
               onClick={onResetSwipes}
@@ -952,7 +971,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
               </div>
             </div>
 
-            {!isLocked && (
+            {!post3dLocked && (
               <button
                 type="button"
                 onClick={() => onNavigate('post_3d_survey')}
@@ -1174,7 +1193,7 @@ export const StatsSection: React.FC<StatsSectionProps> = ({
                 <Camera className="w-3.5 h-3.5 text-amber-400" />
                 Télécharger PNG
               </button>
-              {!isLocked && onLoadBuildInSelector && (
+              {!selectorLocked && onLoadBuildInSelector && (
                 <button
                   type="button"
                   onClick={() => {

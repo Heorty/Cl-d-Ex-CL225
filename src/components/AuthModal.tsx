@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { UserAuth, WorkflowConfig } from '../types';
-import { KeyRound, ArrowRight, Loader2, Shield, Lock, Sparkles } from 'lucide-react';
+import { KeyRound, ArrowRight, Loader2, Shield, Lock, Sparkles, Eye } from 'lucide-react';
 
 interface AuthModalProps {
   onLogin: (auth: UserAuth) => Promise<void>;
@@ -184,6 +184,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <span>Réservé à la promo Clun'ss 225</span>
           </div>
         </form>
+
+        {workflow?.guestModeEnabled && (
+          <div className="mt-4 pt-4 border-t border-stone-800/80 relative z-10 space-y-2.5 text-center">
+            <div className="text-[10px] font-mono uppercase tracking-widest text-stone-500">
+              ou
+            </div>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() => onLogin({ buque: 'Invité', famss: 'Démo', isGuest: true })}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/40 text-sky-300 font-semibold rounded-xl transition-all disabled:opacity-50 cursor-pointer text-xs"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Accéder en Mode Invité (Démo)</span>
+            </button>
+            <p className="text-[11px] text-stone-500 leading-snug">
+              Mode démonstration : tes réponses ne sont pas enregistrées dans les statistiques de la
+              promo.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

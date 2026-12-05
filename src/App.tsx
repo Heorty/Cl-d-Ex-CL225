@@ -15,6 +15,12 @@ import {
   WorkflowConfig,
 } from './types';
 import { normalizeUserSeed, shuffleDeterministic } from './utils/shuffle';
+import {
+  DEFAULT_WORKFLOW,
+  isAdminUser,
+  isStepLocked,
+  normalizeWorkflowConfig,
+} from './utils/workflow';
 import { Header } from './components/Header';
 import { AuthModal } from './components/AuthModal';
 import { SurveySection } from './components/SurveySection';
@@ -24,26 +30,10 @@ import { Selector3DSection } from './components/Selector3DSection';
 import { BilanTabs } from './components/BilanTabs';
 import { StatsSection } from './components/StatsSection';
 import { SummaryAndStats } from './components/SummaryAndStats';
-import { Loader2 } from 'lucide-react';
+import { AdminPanelModal } from './components/AdminPanelModal';
+import { Loader2, Eye } from 'lucide-react';
 
 const LOCAL_STORAGE_KEY = 'cle_dex_225_user';
-
-const DEFAULT_WORKFLOW: WorkflowConfig = {
-  activePhase: 'phase2',
-  phases: {
-    phase1: {
-      label: 'Phase 1 — Sondage initial',
-      enabled: true,
-      locked: true,
-    },
-    phase2: {
-      label: 'Phase 2 — Premier Vote',
-      enabled: true,
-      locked: false,
-    },
-  },
-  defaultBilan: 'phase2',
-};
 
 export default function App() {
   const [user, setUser] = useState<UserAuth | null>(null);
@@ -74,6 +64,10 @@ export default function App() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [selectorDraft, setSelectorDraft] = useState<BuildDraft | null>(null);
 
+  const [isAdminOpen, setIsAdminOpen] = useState(false);
+  const [isSavingAdmin, setIsSavingAdmin] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+
   const preloadedPropImgsRef = useRef<HTMLImageElement[]>([]);
   const catalogRef = useRef<CatalogData | null>(null);
   const configRef = useRef<SurveyConfig | null>(null);
@@ -96,21 +90,22 @@ export default function App() {
   const isFlushingPhase2Ref = useRef(false);
   const savedTimerRef = useRef<number | null>(null);
 
-  const workflow: WorkflowConfig = useMemo(() => {
-    const raw = config?.workflow;
-    if (!raw) return DEFAULT_WORKFLOW;
-    return {
-      activePhase: raw.activePhase || DEFAULT_WORKFLOW.activePhase,
-      phases: {
-        phase1: raw.phases?.phase1 || DEFAULT_WORKFLOW.phases.phase1,
-        phase2: raw.phases?.phase2 || DEFAULT_WORKFLOW.phases.phase2,
-      },
-      defaultBilan: raw.defaultBilan || DEFAULT_WORKFLOW.defaultBilan,
-    };
-  }, [config]);
+  const workflow: WorkflowConfig = useMemo(
+    () => normalizeWorkflowConfig(config?.workflow || DEFAULT_WORKFLOW),
+    [config]
+  );
 
-  const phase1Locked = workflow.phases.phase1.locked;
-  const phase2Locked = workflow.phases.phase2.locked;
+  const isAdmin = isAdminUser(user);
+
+  const surveyLocked = isStepLocked(workflow, 'survey');
+  const swipeLocked = isStepLocked(workflow, 'swipe');
+  const postSwipeLocked = isStepLocked(workflow, 'post_swipe_survey');
+  const phase1AllLocked = surveyLocked && swipeLocked && postSwipeLocked;
+
+  const tinderLocked = isStepLocked(workflow, 'tinder');
+  const selectorLocked = isStepLocked(workflow, 'selector');
+  const post3dLocked = isStepLocked(workflow, 'post_3d_survey');
+  const phase2AllLocked = tinderLocked && selectorLocked && post3dLocked;
 
   const fetchConfig = useCallback(async (): Promise<SurveyConfig | null> => {
     try {
@@ -278,7 +273,7 @@ export default function App() {
       nextSwipes: Record<string, SwipeVote>,
       nextNotes: Record<string, SuperlikeDetails>
     ) => {
-      if (phase1Locked) return;
+      if (phase1AllLocked || currentUser.isGuest) return;
       pendingPhase1Ref.current = {
         user: currentUser,
         answers: nextAnswers,
@@ -287,7 +282,7 @@ export default function App() {
       };
       flushPhase1Queue();
     },
-    [flushPhase1Queue, phase1Locked]
+    [flushPhase1Queue, phase1AllLocked]
   );
 
   const savePhase2ToServer = useCallback(
@@ -298,7 +293,7 @@ export default function App() {
       nextBuilds: SavedBuild[],
       nextVoteAnswers: Record<string, string | string[]>
     ) => {
-      if (phase2Locked) return;
+      if (phase2AllLocked || currentUser.isGuest) return;
       pendingPhase2Ref.current = {
         user: currentUser,
         voteSwipes: nextVoteSwipes,
@@ -308,7 +303,7 @@ export default function App() {
       };
       flushPhase2Queue();
     },
-    [flushPhase2Queue, phase2Locked]
+    [flushPhase2Queue, phase2AllLocked]
   );
 
   const handleRetrySave = useCallback(() => {
@@ -318,7 +313,7 @@ export default function App() {
 
   const resolveInitialStep = useCallback(
     (
-      wf: WorkflowConfig,
+      rawWf: WorkflowConfig,
       activeConfig: SurveyConfig | null,
       activeCatalog: CatalogData | null,
       loadedAnswers: Record<string, string | string[]>,
@@ -327,8 +322,19 @@ export default function App() {
       loadedBuilds: SavedBuild[],
       loadedVoteAnswers: Record<string, string | string[]>
     ): AppStep => {
+      const wf = normalizeWorkflowConfig(rawWf);
       const p1 = wf.phases.phase1;
       const p2 = wf.phases.phase2;
+
+      const sLocked = isStepLocked(wf, 'survey');
+      const swLocked = isStepLocked(wf, 'swipe');
+      const psLocked = isStepLocked(wf, 'post_swipe_survey');
+      const p1AllLocked = sLocked && swLocked && psLocked;
+
+      const tLocked = isStepLocked(wf, 'tinder');
+      const selLocked = isStepLocked(wf, 'selector');
+      const p3dLocked = isStepLocked(wf, 'post_3d_survey');
+      const p2AllLocked = tLocked && selLocked && p3dLocked;
 
       if (wf.activePhase === 'bilan') {
         if (wf.defaultBilan === 'phase1' && p1.enabled) return 'stats_survey';
@@ -336,7 +342,7 @@ export default function App() {
       }
 
       if (wf.activePhase === 'phase1') {
-        if (!p1.enabled || p1.locked) {
+        if (!p1.enabled || p1AllLocked) {
           return 'stats_survey';
         }
         const hasInitialAnswers = Object.keys(loadedAnswers).some(
@@ -345,14 +351,18 @@ export default function App() {
         const hasSwipes = Object.keys(loadedSwipes).length > 0;
         const hasPostSwipe = Object.keys(loadedAnswers).some((k) => k.startsWith('post_'));
 
+        if (!sLocked && !hasInitialAnswers) return 'survey';
+        if (!swLocked && !hasSwipes) return 'swipe';
+        if (!psLocked && !hasPostSwipe) return 'post_swipe_survey';
         if (hasPostSwipe && hasSwipes && hasInitialAnswers) return 'stats_survey';
-        if (hasSwipes) return 'post_swipe_survey';
-        if (hasInitialAnswers) return 'swipe';
-        return 'survey';
+        if (!sLocked) return 'survey';
+        if (!swLocked) return 'swipe';
+        if (!psLocked) return 'post_swipe_survey';
+        return 'stats_survey';
       }
 
       // Default: 'phase2'
-      if (!p2.enabled || p2.locked) {
+      if (!p2.enabled || p2AllLocked) {
         return p2.enabled ? 'stats_vote' : 'stats_survey';
       }
 
@@ -362,13 +372,13 @@ export default function App() {
           activeCatalog.propositions.every((p) => Boolean(loadedVoteSwipes[p.id]))
       );
 
-      if (!allSwiped) return 'tinder';
-      if (loadedBuilds.length === 0) return 'selector';
+      if (!tLocked && !allSwiped) return 'tinder';
+      if (!selLocked && loadedBuilds.length === 0) return 'selector';
 
       const post3dQuestions = (activeConfig?.questions || []).filter((q) => q.phase === 'post_3d');
       const requiredPost3d = post3dQuestions.filter((q) => q.required);
       const targetQuestions = requiredPost3d.length > 0 ? requiredPost3d : post3dQuestions;
-      if (targetQuestions.length > 0) {
+      if (!p3dLocked && targetQuestions.length > 0) {
         const allPost3dDone = targetQuestions.every((q) => {
           const val = loadedVoteAnswers[q.id];
           return Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0;
@@ -402,27 +412,29 @@ export default function App() {
         let loadedBuilds: SavedBuild[] = [];
         let loadedVoteAnswers: Record<string, string | string[]> = {};
 
-        const res = await fetch(
-          `/api/user-response?buque=${encodeURIComponent(auth.buque)}&famss=${encodeURIComponent(auth.famss)}`
-        );
-        if (res.ok) {
-          const json = await res.json();
-          if (json.found && json.data) {
-            if (json.data.buque) {
-              auth = {
-                buque: json.data.buque,
-                famss: json.data.famss || auth.famss,
-              };
-            }
-            loadedAnswers = json.data.answers || {};
-            loadedSwipes = json.data.swipes || {};
-            loadedNotes = json.data.superlikeNotes || {};
-            loadedUpdatedAt = json.data.updatedAt || json.data.submittedAt || null;
+        if (!auth.isGuest) {
+          const res = await fetch(
+            `/api/user-response?buque=${encodeURIComponent(auth.buque)}&famss=${encodeURIComponent(auth.famss)}`
+          );
+          if (res.ok) {
+            const json = await res.json();
+            if (json.found && json.data) {
+              if (json.data.buque) {
+                auth = {
+                  buque: json.data.buque,
+                  famss: json.data.famss || auth.famss,
+                };
+              }
+              loadedAnswers = json.data.answers || {};
+              loadedSwipes = json.data.swipes || {};
+              loadedNotes = json.data.superlikeNotes || {};
+              loadedUpdatedAt = json.data.updatedAt || json.data.submittedAt || null;
 
-            loadedVoteSwipes = json.data.voteSwipes || {};
-            loadedVoteNotes = json.data.voteSuperlikeNotes || {};
-            loadedBuilds = Array.isArray(json.data.builds) ? json.data.builds : [];
-            loadedVoteAnswers = json.data.voteAnswers || {};
+              loadedVoteSwipes = json.data.voteSwipes || {};
+              loadedVoteNotes = json.data.voteSuperlikeNotes || {};
+              loadedBuilds = Array.isArray(json.data.builds) ? json.data.builds : [];
+              loadedVoteAnswers = json.data.voteAnswers || {};
+            }
           }
         }
 
@@ -475,7 +487,9 @@ export default function App() {
       if (stored) {
         try {
           const parsed: UserAuth = JSON.parse(stored);
-          if (parsed.buque && parsed.famss) {
+          if (parsed.isGuest && !loadedConfig?.workflow?.guestModeEnabled) {
+            localStorage.removeItem(LOCAL_STORAGE_KEY);
+          } else if (parsed.buque && parsed.famss) {
             await handleLogin(parsed, loadedCatalog, loadedConfig);
           }
         } catch {
@@ -534,10 +548,10 @@ export default function App() {
       const p2 = workflow.phases.phase2;
 
       if (step === 'survey' || step === 'swipe' || step === 'post_swipe_survey') {
-        if (!p1.enabled || p1.locked) return;
+        if (!p1.enabled || isStepLocked(workflow, step)) return;
       }
       if (step === 'tinder' || step === 'selector' || step === 'post_3d_survey') {
-        if (!p2.enabled || p2.locked) return;
+        if (!p2.enabled || isStepLocked(workflow, step)) return;
       }
       if (step === 'stats_survey' && !p1.enabled) return;
       if (step === 'stats_vote' && !p2.enabled) return;
@@ -546,6 +560,121 @@ export default function App() {
     },
     [workflow]
   );
+
+  const navigatePhase1Next = useCallback(
+    (preferred: Array<'survey' | 'swipe' | 'post_swipe_survey'>) => {
+      for (const s of preferred) {
+        if (workflow.phases.phase1.enabled && !isStepLocked(workflow, s)) {
+          setActiveStep(s);
+          return;
+        }
+      }
+      setActiveStep('stats_survey');
+    },
+    [workflow]
+  );
+
+  const navigatePhase2Next = useCallback(
+    (preferred: Array<'tinder' | 'selector' | 'post_3d_survey'>) => {
+      for (const s of preferred) {
+        if (workflow.phases.phase2.enabled && !isStepLocked(workflow, s)) {
+          setActiveStep(s);
+          return;
+        }
+      }
+      setActiveStep('stats_vote');
+    },
+    [workflow]
+  );
+
+  const applyServerWorkflow = useCallback((nextWorkflow: WorkflowConfig) => {
+    const normalized = normalizeWorkflowConfig(nextWorkflow);
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const updated = {
+        ...prev,
+        workflow: normalized,
+        phase1Locked: normalized.phases.phase1.locked,
+      };
+      configRef.current = updated;
+      return updated;
+    });
+
+    setActiveStep((curr) => {
+      if (
+        (curr === 'survey' || curr === 'swipe' || curr === 'post_swipe_survey') &&
+        (!normalized.phases.phase1.enabled || isStepLocked(normalized, curr))
+      ) {
+        return 'stats_survey';
+      }
+      if (
+        (curr === 'tinder' || curr === 'selector' || curr === 'post_3d_survey') &&
+        (!normalized.phases.phase2.enabled || isStepLocked(normalized, curr))
+      ) {
+        return 'stats_vote';
+      }
+      return curr;
+    });
+  }, []);
+
+  const handleAdminSaveWorkflow = useCallback(
+    async (nextWorkflow: WorkflowConfig) => {
+      if (!user || !isAdmin) return;
+      setIsSavingAdmin(true);
+      setAdminError(null);
+      try {
+        const res = await fetch('/api/admin/workflow', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            buque: user.buque,
+            famss: user.famss,
+            workflow: nextWorkflow,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          throw new Error(json?.error || `HTTP ${res.status}`);
+        }
+        if (json.workflow) {
+          applyServerWorkflow(json.workflow);
+        }
+      } catch (err: any) {
+        setAdminError(err?.message || 'Erreur lors de la mise à jour des verrous');
+      } finally {
+        setIsSavingAdmin(false);
+      }
+    },
+    [user, isAdmin, applyServerWorkflow]
+  );
+
+  const handleAdminResetWorkflow = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    setIsSavingAdmin(true);
+    setAdminError(null);
+    try {
+      const res = await fetch('/api/admin/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          buque: user.buque,
+          famss: user.famss,
+          reset: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
+      }
+      if (json.workflow) {
+        applyServerWorkflow(json.workflow);
+      }
+    } catch (err: any) {
+      setAdminError(err?.message || 'Erreur lors de la réinitialisation');
+    } finally {
+      setIsSavingAdmin(false);
+    }
+  }, [user, isAdmin, applyServerWorkflow]);
 
   const handleLogout = () => {
     localStorage.removeItem(LOCAL_STORAGE_KEY);
@@ -558,6 +687,8 @@ export default function App() {
     setSaveStatus('idle');
     setSaveError(null);
     setSelectorDraft(null);
+    setIsAdminOpen(false);
+    setAdminError(null);
     setUser(null);
     setPhase1Answers({});
     setPhase1Swipes({});
@@ -567,12 +698,14 @@ export default function App() {
     setVoteNotes({});
     setBuilds([]);
     setVoteAnswers({});
-    setActiveStep(workflow.activePhase === 'phase1' && !phase1Locked ? 'survey' : 'tinder');
+    setActiveStep(workflow.activePhase === 'phase1' && !phase1AllLocked ? 'survey' : 'tinder');
   };
 
-  // Phase 1 handlers (active only when phase1Locked === false)
+  // Phase 1 handlers (per-step lock guarded)
   const handleUpdatePhase1Answer = (questionId: string, value: string | string[]) => {
-    if (!user || phase1Locked) return;
+    if (!user) return;
+    const isPostKey = questionId.startsWith('post_');
+    if (isPostKey ? postSwipeLocked : surveyLocked) return;
     const updated = { ...phase1Answers, [questionId]: value };
     setPhase1Answers(updated);
     savePhase1ToServer(user, updated, phase1Swipes, phase1Notes);
@@ -583,7 +716,7 @@ export default function App() {
     vote: SwipeVote,
     details?: SuperlikeDetails
   ) => {
-    if (!user || phase1Locked) return;
+    if (!user || swipeLocked) return;
     const updatedSwipes = { ...phase1Swipes, [photoId]: vote };
     const updatedNotes = { ...phase1Notes };
     if (vote === 'superlike' && details) {
@@ -597,7 +730,7 @@ export default function App() {
   };
 
   const handleUndoPhase1Photo = (photoId: string) => {
-    if (!user || phase1Locked) return;
+    if (!user || swipeLocked) return;
     const updatedSwipes = { ...phase1Swipes };
     const updatedNotes = { ...phase1Notes };
     delete updatedSwipes[photoId];
@@ -607,9 +740,9 @@ export default function App() {
     savePhase1ToServer(user, phase1Answers, updatedSwipes, updatedNotes);
   };
 
-  // Phase 2 handlers (active only when phase2Locked === false)
+  // Phase 2 handlers (per-step lock guarded)
   const handleVote = (propId: string, vote: SwipeVote, comment?: string) => {
-    if (!user || phase2Locked) return;
+    if (!user || tinderLocked) return;
     const nextSwipes = { ...voteSwipes, [propId]: vote };
     const nextNotes = { ...voteNotes };
     if (vote === 'superlike' && comment) {
@@ -623,7 +756,7 @@ export default function App() {
   };
 
   const handleUndoSwipe = (propId: string) => {
-    if (!user || phase2Locked) return;
+    if (!user || tinderLocked) return;
     const nextSwipes = { ...voteSwipes };
     const nextNotes = { ...voteNotes };
     delete nextSwipes[propId];
@@ -634,20 +767,20 @@ export default function App() {
   };
 
   const handleResetSwipes = () => {
-    if (!user || phase2Locked) return;
+    if (!user || tinderLocked) return;
     setVoteSwipes({});
     setVoteNotes({});
     savePhase2ToServer(user, {}, {}, builds, voteAnswers);
   };
 
   const handleSaveBuilds = (nextBuilds: SavedBuild[]) => {
-    if (!user || phase2Locked) return;
+    if (!user || selectorLocked) return;
     setBuilds(nextBuilds);
     savePhase2ToServer(user, voteSwipes, voteNotes, nextBuilds, voteAnswers);
   };
 
   const handleUpdatePhase2Answer = (questionId: string, value: string | string[]) => {
-    if (!user || phase2Locked) return;
+    if (!user || post3dLocked) return;
     const updated = { ...voteAnswers, [questionId]: value };
     setVoteAnswers(updated);
     savePhase2ToServer(user, voteSwipes, voteNotes, builds, updated);
@@ -748,7 +881,22 @@ export default function App() {
         saveStatus={saveStatus}
         saveError={saveError}
         onRetrySave={handleRetrySave}
+        isAdmin={isAdmin}
+        onOpenAdmin={() => {
+          setAdminError(null);
+          setIsAdminOpen(true);
+        }}
       />
+
+      {user?.isGuest && (
+        <div className="relative z-20 shrink-0 bg-sky-950/75 border-b border-sky-500/30 px-3 py-1.5 text-center text-[11px] font-mono text-sky-200 flex items-center justify-center gap-1.5">
+          <Eye className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span>
+            Mode Invité (Démo) — Tes réponses restent locales et n&apos;ont aucun impact sur les
+            statistiques de la promotion.
+          </span>
+        </div>
+      )}
 
       <main
         className={`relative z-10 flex-1 ${
@@ -757,17 +905,17 @@ export default function App() {
       >
         {!user ? (
           <AuthModal onLogin={handleLogin} isLoading={isLoadingAuth} workflow={workflow} />
-        ) : activeStep === 'survey' && !phase1Locked ? (
+        ) : activeStep === 'survey' && !surveyLocked ? (
           <SurveySection
             config={config}
             answers={phase1Answers}
             onUpdateAnswer={handleUpdatePhase1Answer}
-            onGoToSwipe={() => handleNavigate('swipe')}
+            onGoToSwipe={() => navigatePhase1Next(['swipe', 'post_swipe_survey'])}
             phase="initial"
             stepBadge="Questionnaire préliminaire"
-            finishLabel="Passer aux Inspirations"
+            finishLabel={swipeLocked ? 'Continuer' : 'Passer aux Inspirations'}
           />
-        ) : activeStep === 'swipe' && !phase1Locked ? (
+        ) : activeStep === 'swipe' && !swipeLocked ? (
           <PhotoSwipeSection
             photos={config.photos}
             swipes={phase1Swipes}
@@ -776,10 +924,10 @@ export default function App() {
             batchSize={swipeBatchSize}
             onVote={handleVotePhase1Photo}
             onUndo={handleUndoPhase1Photo}
-            onFinish={() => handleNavigate('post_swipe_survey')}
-            onBackToSurvey={() => handleNavigate('survey')}
+            onFinish={() => navigatePhase1Next(['post_swipe_survey'])}
+            onBackToSurvey={() => (!surveyLocked ? handleNavigate('survey') : handleNavigate('stats_survey'))}
           />
-        ) : activeStep === 'post_swipe_survey' && !phase1Locked ? (
+        ) : activeStep === 'post_swipe_survey' && !postSwipeLocked ? (
           <SurveySection
             config={config}
             answers={phase1Answers}
@@ -788,10 +936,10 @@ export default function App() {
             phase="post_swipe"
             stepBadge="Questions secondaires"
             finishLabel="Découvrir le Bilan & Tendances"
-            onBack={() => handleNavigate('swipe')}
+            onBack={!swipeLocked ? () => handleNavigate('swipe') : undefined}
             backLabel="Revoir les Inspirations"
           />
-        ) : activeStep === 'tinder' && !phase2Locked ? (
+        ) : activeStep === 'tinder' && !tinderLocked ? (
           <TinderSection
             user={user}
             propositions={catalog.propositions}
@@ -800,18 +948,18 @@ export default function App() {
             onVote={handleVote}
             onUndo={handleUndoSwipe}
             onResetAll={handleResetSwipes}
-            onNextStep={() => handleNavigate('selector')}
+            onNextStep={() => navigatePhase2Next(['selector', 'post_3d_survey'])}
           />
-        ) : activeStep === 'selector' && !phase2Locked ? (
+        ) : activeStep === 'selector' && !selectorLocked ? (
           <Selector3DSection
             catalog={catalog}
             builds={builds}
             onSaveBuilds={handleSaveBuilds}
-            onNextStep={() => handleNavigate('post_3d_survey')}
+            onNextStep={() => navigatePhase2Next(['post_3d_survey'])}
             initialDraft={selectorDraft}
             onConsumeDraft={() => setSelectorDraft(null)}
           />
-        ) : activeStep === 'post_3d_survey' && !phase2Locked ? (
+        ) : activeStep === 'post_3d_survey' && !post3dLocked ? (
           <SurveySection
             config={config}
             answers={voteAnswers}
@@ -820,7 +968,7 @@ export default function App() {
             phase="post_3d"
             stepBadge="Questions post-3D"
             finishLabel="Découvrir le Bilan"
-            onBack={() => handleNavigate('selector')}
+            onBack={!selectorLocked ? () => handleNavigate('selector') : undefined}
             backLabel="Retour au Sélectionneur 3D"
           />
         ) : activeStep === 'stats_survey' ? (
@@ -841,9 +989,17 @@ export default function App() {
               stats={phase1Stats}
               onRefreshStats={fetchPhase1Stats}
               phase1UpdatedAt={phase1UpdatedAt}
-              isLocked={phase1Locked}
+              isLocked={phase1AllLocked}
               onEditAnswers={
-                !phase1Locked ? (step) => handleNavigate(step || 'survey') : undefined
+                !phase1AllLocked
+                  ? (step) => {
+                      if (step && !isStepLocked(workflow, step)) {
+                        handleNavigate(step);
+                      } else {
+                        navigatePhase1Next(['survey', 'swipe', 'post_swipe_survey']);
+                      }
+                    }
+                  : undefined
               }
             />
           </>
@@ -873,11 +1029,26 @@ export default function App() {
                 setSelectorDraft(draft);
                 handleNavigate('selector');
               }}
-              isLocked={phase2Locked}
+              isLocked={phase2AllLocked}
+              tinderLocked={tinderLocked}
+              selectorLocked={selectorLocked}
+              post3dLocked={post3dLocked}
             />
           </>
         )}
       </main>
+
+      {isAdmin && (
+        <AdminPanelModal
+          isOpen={isAdminOpen}
+          onClose={() => setIsAdminOpen(false)}
+          workflow={workflow}
+          onSaveWorkflow={handleAdminSaveWorkflow}
+          onResetWorkflow={handleAdminResetWorkflow}
+          isSaving={isSavingAdmin}
+          error={adminError}
+        />
+      )}
 
       {!lockViewport && (
         <footer className="relative z-10 border-t border-stone-900 py-4 px-6 text-center text-xs text-stone-500 font-mono">
